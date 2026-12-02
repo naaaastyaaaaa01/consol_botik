@@ -2,9 +2,11 @@
 package com.practice.telegram;
 
 import com.practice.data.DatabaseManager;
+import com.practice.data.RankingEntry;
 import com.practice.logic.DialogLogic;
 import com.practice.logic.Topic;
 import com.practice.logic.Difficulty;
+import com.practice.logic.UserStatisticsService;
 
 import org.telegram.telegrambots.bots.TelegramLongPollingBot;
 import org.telegram.telegrambots.meta.api.methods.AnswerCallbackQuery;
@@ -37,9 +39,10 @@ import java.util.regex.Pattern;
 public class TelegramBot extends TelegramLongPollingBot {
 
     private final DialogLogic logic;
-    private final String botToken;
+
     private final String botUsername;
     private final DatabaseManager database;
+    private final UserStatisticsService statisticsService;
 
     private final Map<String, ComplaintDraft> pendingComplaints =
             new HashMap<>();
@@ -50,31 +53,32 @@ public class TelegramBot extends TelegramLongPollingBot {
     private static final Pattern BOLD_TAG_PATTERN =
             Pattern.compile("</?b>");
 
-    // ================= ТИТУЛЫ =================
 
-    private static final int[] TITLE_THRESHOLDS = {
-            0, 20, 50, 100, 200, 500
-    };
-
-    private static final String[] TITLES = {
-            "🌱 Новичок",
-            "📚 Знаток",
-            "🎓 Исследователь",
-            "🥇 Эрудит",
-            "🏅 Мастер знаний",
-            "👑 Гений математики"
-    };
 
     public TelegramBot(DialogLogic logic) {
+        this(logic, loadProperties());
+    }
+
+    private TelegramBot(DialogLogic logic, Properties properties) {
+        super(getRequiredProperty(properties, "bot.token"));
+
         this.logic = logic;
+        this.botUsername =
+                getRequiredProperty(properties, "bot.username");
 
         try {
             this.database = new DatabaseManager();
+            this.statisticsService = new UserStatisticsService(database);
         } catch (SQLException e) {
             throw new RuntimeException(
                     "Не удалось подключиться к базе данных", e);
         }
 
+        loadAdmins(properties);
+        registerCommands();
+    }
+
+    private static Properties loadProperties() {
         Properties properties = new Properties();
 
         try (InputStreamReader reader =
@@ -89,17 +93,23 @@ public class TelegramBot extends TelegramLongPollingBot {
                     "Не удалось загрузить bot.properties", e);
         }
 
-        botToken = properties.getProperty("bot.token");
-        botUsername = properties.getProperty("bot.username");
+        return properties;
+    }
 
-        if (botToken == null || botUsername == null) {
+    private static String getRequiredProperty(
+            Properties properties,
+            String key
+    ) {
+        String value = properties.getProperty(key);
+
+        if (value == null || value.isBlank()) {
             throw new RuntimeException(
-                    "В bot.properties не указаны токен или имя бота");
+                    "В bot.properties не указано свойство: " + key);
         }
 
-        loadAdmins(properties);
-        registerCommands();
+        return value.trim();
     }
+
 
     // ================= РЕГИСТРАЦИЯ КОМАНД TELEGRAM =================
 
@@ -259,14 +269,17 @@ public class TelegramBot extends TelegramLongPollingBot {
 
     // ================= РЕЙТИНГ ИГРОКОВ =================
 
+
     private void showRating(String chatId, String userId) {
 
         try {
-            List<DatabaseManager.RankingEntry> ranking =
-                    database.getRanking();
+            UserStatisticsService.RatingStatistics statistics =
+                    statisticsService.getRating(userId);
+
+            List<RankingEntry> ranking = statistics.ranking();
 
             DatabaseManager.UserRanking userRanking =
-                    database.getUserRanking(userId);
+                    statistics.userRanking();
 
             StringBuilder text = new StringBuilder();
 
@@ -282,8 +295,7 @@ public class TelegramBot extends TelegramLongPollingBot {
 
                 for (int i = 0; i < ranking.size(); i++) {
 
-                    DatabaseManager.RankingEntry entry =
-                            ranking.get(i);
+                    RankingEntry entry = ranking.get(i);
 
                     String medal;
 
@@ -310,9 +322,7 @@ public class TelegramBot extends TelegramLongPollingBot {
             }
 
             text.append("\n");
-
             text.append("━━━━━━━━━━━━━━━━━━\n\n");
-
             text.append("👤 <b>ТВОЙ РЕЗУЛЬТАТ</b>\n");
 
             if (userRanking == null) {
@@ -351,19 +361,23 @@ public class TelegramBot extends TelegramLongPollingBot {
         }
     }
 
+
     // ================= ПРОФИЛЬ =================
+
 
     private void showProfile(String chatId, String userId) {
 
         try {
-            DatabaseManager.ProfileData profile =
-                    database.getProfile(userId);
+            UserStatisticsService.ProfileStatistics statistics =
+                    statisticsService.getProfile(userId);
 
-            if (profile == null) {
+            if (statistics == null) {
                 sendText(chatId,
                         "Профиль пока не найден. Напиши /start.");
                 return;
             }
+
+            DatabaseManager.ProfileData profile = statistics.profile();
 
             String displayName = profile.displayName();
 
@@ -383,13 +397,13 @@ public class TelegramBot extends TelegramLongPollingBot {
             int correctAnswers = profile.correctAnswers();
             int quizzesCompleted = profile.quizzesCompleted();
 
-            double accuracy = questionsAnswered == 0
-                    ? 0.0
-                    : correctAnswers * 100.0 / questionsAnswered;
+            double accuracy = statistics.accuracy();
 
-            String currentTitle = getTitle(correctAnswers);
-            int nextThreshold = getNextThreshold(correctAnswers);
-            String nextTitle = getNextTitle(correctAnswers);
+            String currentTitle =
+                    statistics.currentTitle().getDisplayName();
+
+            int nextThreshold = statistics.nextThreshold();
+            String nextTitle = statistics.nextTitle();
 
             StringBuilder text = new StringBuilder();
 
@@ -444,12 +458,7 @@ public class TelegramBot extends TelegramLongPollingBot {
 
             } else {
 
-                int previousThreshold =
-                        getCurrentThreshold(correctAnswers);
-
-                double progress =
-                        (correctAnswers - previousThreshold)
-                                / (double) (nextThreshold - previousThreshold);
+                double progress = statistics.progress();
 
                 text.append("✨ <b>Следующая цель</b>\n");
 
@@ -486,56 +495,9 @@ public class TelegramBot extends TelegramLongPollingBot {
         }
     }
 
-    // ================= СИСТЕМА ТИТУЛОВ =================
 
-    private String getTitle(int correctAnswers) {
 
-        int index = 0;
 
-        for (int i = 0; i < TITLE_THRESHOLDS.length; i++) {
-            if (correctAnswers >= TITLE_THRESHOLDS[i]) {
-                index = i;
-            }
-        }
-
-        return TITLES[index];
-    }
-
-    private int getCurrentThreshold(int correctAnswers) {
-
-        int threshold = 0;
-
-        for (int value : TITLE_THRESHOLDS) {
-            if (correctAnswers >= value) {
-                threshold = value;
-            }
-        }
-
-        return threshold;
-    }
-
-    private int getNextThreshold(int correctAnswers) {
-
-        for (int threshold : TITLE_THRESHOLDS) {
-            if (correctAnswers < threshold) {
-                return threshold;
-            }
-        }
-
-        return -1;
-    }
-
-    private String getNextTitle(int correctAnswers) {
-
-        for (int i = 0; i < TITLE_THRESHOLDS.length; i++) {
-
-            if (correctAnswers < TITLE_THRESHOLDS[i]) {
-                return TITLES[i];
-            }
-        }
-
-        return null;
-    }
 
     private String createProgressBar(double progress) {
 
@@ -578,21 +540,13 @@ public class TelegramBot extends TelegramLongPollingBot {
         return input.matches("[1-4]");
     }
 
+
     private void recordCompletedQuiz(
             String userId,
             String chatId
     ) {
 
         try {
-
-            DatabaseManager.ProfileData before =
-                    database.getProfile(userId);
-
-            int oldCorrectAnswers =
-                    before == null ? 0 : before.correctAnswers();
-
-            String oldTitle =
-                    getTitle(oldCorrectAnswers);
 
             int questionsCount =
                     logic.getRoundQuestionCount(userId);
@@ -604,34 +558,27 @@ public class TelegramBot extends TelegramLongPollingBot {
                 return;
             }
 
-            database.recordQuizAttempt(
-                    userId,
-                    questionsCount,
-                    correctCount);
+            String newTitle =
+                    statisticsService.recordCompletedQuiz(
+                            userId,
+                            questionsCount,
+                            correctCount
+                    );
 
             System.out.println(
                     "Сохранена завершённая викторина пользователя "
                             + userId);
 
-            DatabaseManager.ProfileData after =
-                    database.getProfile(userId);
+            if (newTitle != null) {
 
-            if (after != null) {
-
-                String newTitle =
-                        getTitle(after.correctAnswers());
-
-                if (!oldTitle.equals(newTitle)) {
-
-                    sendHtmlText(
-                            chatId,
-                            "🎉 <b>НОВОЕ ДОСТИЖЕНИЕ!</b>\n\n"
-                                    + "Ты получила новый титул:\n"
-                                    + newTitle
-                                    + "\n\n"
-                                    + "✨ Продолжай в том же духе!"
-                    );
-                }
+                sendHtmlText(
+                        chatId,
+                        "🎉 <b>НОВОЕ ДОСТИЖЕНИЕ!</b>\n\n"
+                                + "Ты получила новый титул:\n"
+                                + newTitle
+                                + "\n\n"
+                                + "✨ Продолжай в том же духе!"
+                );
             }
 
         } catch (SQLException e) {
@@ -641,6 +588,7 @@ public class TelegramBot extends TelegramLongPollingBot {
                             + e.getMessage());
         }
     }
+
 
     // ================= ОТПРАВКА ОТВЕТА БОТА =================
 
@@ -1429,8 +1377,5 @@ public class TelegramBot extends TelegramLongPollingBot {
         return botUsername;
     }
 
-    @Override
-    public String getBotToken() {
-        return botToken;
-    }
+
 }

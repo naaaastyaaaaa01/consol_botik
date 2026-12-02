@@ -2,11 +2,14 @@
 package com.practice.data;
 
 import java.sql.*;
-import java.util.ArrayList;
 import java.util.List;
 
 public class DatabaseManager {
-
+    private final ComplaintRepository complaintRepository;
+    private final AdminRepository adminRepository;
+    private final QuizAttemptRepository quizAttemptRepository;
+    private final StatisticsRepository statisticsRepository;
+    private final UserRepository userRepository;
     private static final String DATABASE_URL =
             System.getenv().getOrDefault(
                     "DB_URL",
@@ -19,14 +22,19 @@ public class DatabaseManager {
     private static final String DATABASE_PASSWORD =
             System.getenv("DB_PASSWORD");
 
-    private static final long THREE_DAYS =
-            3L * 24 * 60 * 60 * 1000;
+
 
     public DatabaseManager() throws SQLException {
         createTables();
+
+        this.complaintRepository = new ComplaintRepository(this);
+        this.adminRepository = new AdminRepository(this);
+        this.quizAttemptRepository = new QuizAttemptRepository(this);
+        this.statisticsRepository = new StatisticsRepository(this);
+        this.userRepository = new UserRepository(this);
     }
 
-    private Connection connect() throws SQLException {
+    Connection connect() throws SQLException {
         if (DATABASE_PASSWORD == null || DATABASE_PASSWORD.isBlank()) {
             throw new SQLException(
                     "Не задана переменная окружения DB_PASSWORD"
@@ -112,44 +120,19 @@ public class DatabaseManager {
     // Сохраняем активность пользователя
     public int recordActivity(String telegramId, String chatId)
             throws SQLException {
-        return recordActivity(telegramId, chatId, null);
+        return userRepository.recordActivity(telegramId, chatId);
     }
 
-    // Сохраняем активность и имя пользователя
     public int recordActivity(
             String telegramId,
             String chatId,
             String displayName
     ) throws SQLException {
-
-        String sql = """
-                INSERT INTO users
-                (telegram_id, chat_id, last_activity,
-                 last_reminder, display_name, registered_at)
-                VALUES (?, ?, ?, NULL, ?, ?)
-                ON CONFLICT (telegram_id) DO UPDATE SET
-                    chat_id = EXCLUDED.chat_id,
-                    last_activity = EXCLUDED.last_activity,
-                    last_reminder = NULL,
-                    display_name = COALESCE(
-                        EXCLUDED.display_name,
-                        users.display_name
-                    )
-                """;
-
-        long now = System.currentTimeMillis();
-
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(sql)) {
-
-            statement.setString(1, telegramId);
-            statement.setString(2, chatId);
-            statement.setLong(3, now);
-            statement.setString(4, displayName);
-            statement.setLong(5, now);
-
-            return statement.executeUpdate();
-        }
+        return userRepository.recordActivity(
+                telegramId,
+                chatId,
+                displayName
+        );
     }
 
     // Сохраняем завершённую викторину
@@ -159,62 +142,17 @@ public class DatabaseManager {
             int correctCount
     ) throws SQLException {
 
-        String sql = """
-                INSERT INTO quiz_attempts
-                (telegram_id, completed_at, questions_count, correct_count)
-                VALUES (?, ?, ?, ?)
-                """;
-
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(sql)) {
-
-            statement.setString(1, telegramId);
-            statement.setLong(2, System.currentTimeMillis());
-            statement.setInt(3, questionsCount);
-            statement.setInt(4, correctCount);
-
-            return statement.executeUpdate();
-        }
+        return quizAttemptRepository.recordQuizAttempt(
+                telegramId,
+                questionsCount,
+                correctCount
+        );
     }
 
     // Получаем профиль пользователя
     public ProfileData getProfile(String telegramId)
             throws SQLException {
-
-        String sql = """
-                SELECT
-                    u.display_name,
-                    u.registered_at,
-                    COALESCE(COUNT(q.id), 0) AS quizzes_completed,
-                    COALESCE(SUM(q.questions_count), 0) AS questions_answered,
-                    COALESCE(SUM(q.correct_count), 0) AS correct_answers
-                FROM users u
-                LEFT JOIN quiz_attempts q
-                    ON u.telegram_id = q.telegram_id
-                WHERE u.telegram_id = ?
-                GROUP BY u.telegram_id, u.display_name, u.registered_at
-                """;
-
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(sql)) {
-
-            statement.setString(1, telegramId);
-
-            try (ResultSet result = statement.executeQuery()) {
-
-                if (result.next()) {
-                    return new ProfileData(
-                            result.getString("display_name"),
-                            result.getLong("registered_at"),
-                            result.getInt("quizzes_completed"),
-                            result.getInt("questions_answered"),
-                            result.getInt("correct_answers")
-                    );
-                }
-            }
-        }
-
-        return null;
+        return statisticsRepository.getProfile(telegramId);
     }
 
     // Данные профиля
@@ -228,112 +166,18 @@ public class DatabaseManager {
     }
 
     // Получаем топ-10 пользователей рейтинга
-    public List<RankingEntry> getRanking() throws SQLException {
-
-        List<RankingEntry> ranking = new ArrayList<>();
-
-        String sql = """
-                SELECT
-                    u.telegram_id,
-                    COALESCE(
-                        NULLIF(u.display_name, ''),
-                        'Игрок'
-                    ) AS display_name,
-                    SUM(q.correct_count) AS total_correct
-                FROM users u
-                JOIN quiz_attempts q
-                    ON u.telegram_id = q.telegram_id
-                GROUP BY u.telegram_id, u.display_name
-                ORDER BY
-                    total_correct DESC,
-                    COUNT(q.id) DESC,
-                    display_name ASC
-                LIMIT 10
-                """;
-
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(sql);
-             ResultSet result = statement.executeQuery()) {
-
-            while (result.next()) {
-                ranking.add(new RankingEntry(
-                        result.getString("telegram_id"),
-                        result.getString("display_name"),
-                        result.getInt("total_correct")
-                ));
-            }
-        }
-
-        return ranking;
+    public List<RankingEntry> getRanking()
+            throws SQLException {
+        return statisticsRepository.getRanking();
     }
 
     // Получаем место конкретного пользователя в рейтинге
     public UserRanking getUserRanking(String telegramId)
             throws SQLException {
-
-        String sql = """
-                WITH player_totals AS (
-                    SELECT
-                        u.telegram_id,
-                        COALESCE(
-                            NULLIF(u.display_name, ''),
-                            'Игрок'
-                        ) AS display_name,
-                        SUM(q.correct_count) AS total_correct,
-                        COUNT(q.id) AS quizzes_completed
-                    FROM users u
-                    JOIN quiz_attempts q
-                        ON u.telegram_id = q.telegram_id
-                    GROUP BY u.telegram_id, u.display_name
-                ),
-                ranked_players AS (
-                    SELECT
-                        telegram_id,
-                        display_name,
-                        total_correct,
-                        ROW_NUMBER() OVER (
-                            ORDER BY
-                                total_correct DESC,
-                                quizzes_completed DESC,
-                                display_name ASC
-                        ) AS player_rank
-                    FROM player_totals
-                )
-                SELECT
-                    player_rank,
-                    display_name,
-                    total_correct
-                FROM ranked_players
-                WHERE telegram_id = ?
-                """;
-
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(sql)) {
-
-            statement.setString(1, telegramId);
-
-            try (ResultSet result = statement.executeQuery()) {
-
-                if (result.next()) {
-                    return new UserRanking(
-                            result.getInt("player_rank"),
-                            result.getString("display_name"),
-                            result.getInt("total_correct")
-                    );
-                }
-            }
-        }
-
-        return null;
+        return statisticsRepository.getUserRanking(telegramId);
     }
 
-    // Данные одного участника рейтинга
-    public record RankingEntry(
-            String telegramId,
-            String displayName,
-            int correctAnswers
-    ) {
-    }
+
 
     // Место пользователя в общем рейтинге
     public record UserRanking(
@@ -346,187 +190,48 @@ public class DatabaseManager {
     // Получаем пользователей, которым пора отправить напоминание
     public List<UserForReminder> getUsersDueForReminder()
             throws SQLException {
-
-        List<UserForReminder> users = new ArrayList<>();
-
-        String sql = """
-                SELECT telegram_id, chat_id
-                FROM users
-                WHERE last_activity <= ?
-                AND (
-                    last_reminder IS NULL
-                    OR last_reminder <= ?
-                )
-                """;
-
-        long now = System.currentTimeMillis();
-
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(sql)) {
-
-            statement.setLong(1, now - THREE_DAYS);
-            statement.setLong(2, now - THREE_DAYS);
-
-            try (ResultSet result = statement.executeQuery()) {
-
-                while (result.next()) {
-                    users.add(new UserForReminder(
-                            result.getString("telegram_id"),
-                            result.getString("chat_id")
-                    ));
-                }
-            }
-        }
-
-        return users;
+        return userRepository.getUsersDueForReminder();
     }
 
     // Сохраняем время отправки напоминания
     public int markReminderSent(String telegramId)
             throws SQLException {
-
-        String sql = """
-                UPDATE users
-                SET last_reminder = ?
-                WHERE telegram_id = ?
-                """;
-
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(sql)) {
-
-            statement.setLong(1, System.currentTimeMillis());
-            statement.setString(2, telegramId);
-
-            return statement.executeUpdate();
-        }
+        return userRepository.markReminderSent(telegramId);
     }
 
-    // Добавляем жалобу и возвращаем её ID
     public int addComplaint(
             String telegramId,
             int questionIndex,
             String questionText,
             String comment
     ) throws SQLException {
-
-        String sql = """
-                INSERT INTO complaints
-                (telegram_id, question_index, question_text,
-                 comment, created_at, status)
-                VALUES (?, ?, ?, ?, ?, 'NEW')
-                RETURNING id
-                """;
-
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(sql)) {
-
-            statement.setString(1, telegramId);
-            statement.setInt(2, questionIndex);
-            statement.setString(3, questionText);
-            statement.setString(4, comment);
-            statement.setLong(5, System.currentTimeMillis());
-
-            try (ResultSet result = statement.executeQuery()) {
-                if (result.next()) {
-                    return result.getInt("id");
-                }
-            }
-        }
-
-        throw new SQLException("Не удалось получить ID созданной жалобы");
+        return complaintRepository.addComplaint(
+                telegramId,
+                questionIndex,
+                questionText,
+                comment
+        );
     }
 
-    // Получаем нерассмотренные жалобы
     public List<Complaint> getNewComplaints()
             throws SQLException {
-
-        List<Complaint> complaints = new ArrayList<>();
-
-        String sql = """
-                SELECT *
-                FROM complaints
-                WHERE status = 'NEW'
-                ORDER BY created_at
-                """;
-
-        try (Connection connection = connect();
-             Statement statement = connection.createStatement();
-             ResultSet result = statement.executeQuery(sql)) {
-
-            while (result.next()) {
-                complaints.add(new Complaint(
-                        result.getInt("id"),
-                        result.getString("telegram_id"),
-                        result.getInt("question_index"),
-                        result.getString("question_text"),
-                        result.getString("comment"),
-                        result.getLong("created_at")
-                ));
-            }
-        }
-
-        return complaints;
+        return complaintRepository.getNewComplaints();
     }
 
-    // Отмечаем жалобу как рассмотренную
     public int markComplaintReviewed(int complaintId)
             throws SQLException {
-
-        String sql = """
-                UPDATE complaints
-                SET status = 'REVIEWED'
-                WHERE id = ?
-                AND status = 'NEW'
-                """;
-
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(sql)) {
-
-            statement.setInt(1, complaintId);
-
-            return statement.executeUpdate();
-        }
+        return complaintRepository.markComplaintReviewed(complaintId);
     }
 
     // Добавляем администратора
     public int addAdmin(String telegramId, String name)
             throws SQLException {
-
-        String sql = """
-                INSERT INTO admins (telegram_id, name)
-                VALUES (?, ?)
-                ON CONFLICT (telegram_id) DO UPDATE SET
-                    name = EXCLUDED.name
-                """;
-
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(sql)) {
-
-            statement.setString(1, telegramId);
-            statement.setString(2, name);
-
-            return statement.executeUpdate();
-        }
+        return adminRepository.addAdmin(telegramId, name);
     }
 
     // Проверяем, является ли пользователь администратором
     public boolean isAdmin(String telegramId)
             throws SQLException {
-
-        String sql = """
-                SELECT 1
-                FROM admins
-                WHERE telegram_id = ?
-                """;
-
-        try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement(sql)) {
-
-            statement.setString(1, telegramId);
-
-            try (ResultSet result = statement.executeQuery()) {
-                return result.next();
-            }
-        }
+        return adminRepository.isAdmin(telegramId);
     }
 }

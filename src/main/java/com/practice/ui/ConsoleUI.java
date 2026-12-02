@@ -2,7 +2,9 @@
 package com.practice.ui;
 
 import com.practice.data.DatabaseManager;
+import com.practice.data.RankingEntry;
 import com.practice.logic.DialogLogic;
+import com.practice.logic.UserStatisticsService;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -25,25 +27,14 @@ public class ConsoleUI {
     private static final String SEPARATOR =
             "----------------------------------------";
 
-    private static final int[] TITLE_THRESHOLDS = {
-            0, 20, 50, 100, 200, 500
-    };
 
-    private static final String[] TITLES = {
-            "🌱 Новичок",
-            "📚 Знаток",
-            "🎓 Исследователь",
-            "🥇 Эрудит",
-            "🏅 Мастер знаний",
-            "👑 Гений математики"
-    };
 
     private static final Path PLAYER_FILE = Path.of(
             System.getProperty("user.home"),
             ".quiz-bot",
             "console-player.properties"
     );
-
+    private final UserStatisticsService statisticsService;
     private final DialogLogic logic;
     private final Scanner scanner = new Scanner(System.in);
     private final DatabaseManager database;
@@ -101,6 +92,9 @@ public class ConsoleUI {
         }
 
         this.database = db;
+        this.statisticsService = database == null
+                ? null
+                : new UserStatisticsService(database);
     }
 
     // ================= ДАННЫЕ ИГРОКА =================
@@ -302,19 +296,22 @@ public class ConsoleUI {
 
     private void showProfile() {
 
-        if (database == null) {
+        if (statisticsService == null) {
             printDatabaseUnavailable();
             return;
         }
 
         try {
-            DatabaseManager.ProfileData profile =
-                    database.getProfile(userId);
+            UserStatisticsService.ProfileStatistics statistics =
+                    statisticsService.getProfile(userId);
 
-            if (profile == null) {
+            if (statistics == null) {
                 System.out.println("Профиль пока не найден.");
                 return;
             }
+
+            DatabaseManager.ProfileData profile =
+                    statistics.profile();
 
             DateTimeFormatter formatter =
                     DateTimeFormatter.ofPattern("dd.MM.yyyy")
@@ -324,18 +321,6 @@ public class ConsoleUI {
                     formatter.format(
                             Instant.ofEpochMilli(profile.registeredAt())
                     );
-
-            int questionsAnswered = profile.questionsAnswered();
-            int correctAnswers = profile.correctAnswers();
-            int quizzesCompleted = profile.quizzesCompleted();
-
-            double accuracy = questionsAnswered == 0
-                    ? 0.0
-                    : correctAnswers * 100.0 / questionsAnswered;
-
-            String currentTitle = getTitle(correctAnswers);
-            int nextThreshold = getNextThreshold(correctAnswers);
-            String nextTitle = getNextTitle(correctAnswers);
 
             System.out.println();
             System.out.println(LINE);
@@ -348,24 +333,32 @@ public class ConsoleUI {
             System.out.println();
 
             System.out.println("ТВОЙ ТИТУЛ:");
-            System.out.println(currentTitle);
-            System.out.println(correctAnswers + " правильных ответов");
+            System.out.println(statistics.currentTitle().getDisplayName());
+            System.out.println(
+                    profile.correctAnswers() + " правильных ответов"
+            );
             System.out.println();
 
             System.out.println("СТАТИСТИКА:");
-            System.out.println("🎮 Викторин пройдено: " + quizzesCompleted);
-            System.out.println("📖 Вопросов отвечено: " + questionsAnswered);
-            System.out.println("✅ Правильных ответов: " + correctAnswers);
+            System.out.println(
+                    "🎮 Викторин пройдено: " + profile.quizzesCompleted()
+            );
+            System.out.println(
+                    "📖 Вопросов отвечено: " + profile.questionsAnswered()
+            );
+            System.out.println(
+                    "✅ Правильных ответов: " + profile.correctAnswers()
+            );
 
             System.out.printf(
                     Locale.US,
                     "🎯 Точность: %.1f%%%n",
-                    accuracy
+                    statistics.accuracy()
             );
 
             System.out.println();
 
-            if (nextThreshold == -1) {
+            if (statistics.nextThreshold() == -1) {
 
                 System.out.println("👑 Максимальный титул достигнут!");
                 System.out.println(createProgressBar(1.0));
@@ -375,27 +368,27 @@ public class ConsoleUI {
 
             } else {
 
-                int previousThreshold =
-                        getCurrentThreshold(correctAnswers);
-
-                double progress =
-                        (correctAnswers - previousThreshold)
-                                / (double) (nextThreshold - previousThreshold);
-
                 System.out.println("✨ СЛЕДУЮЩАЯ ЦЕЛЬ:");
-                System.out.println(nextTitle);
-                System.out.println(nextThreshold + " правильных ответов");
+                System.out.println(statistics.nextTitle());
+                System.out.println(
+                        statistics.nextThreshold() + " правильных ответов"
+                );
 
                 System.out.println();
-                System.out.println(createProgressBar(progress));
+                System.out.println(
+                        createProgressBar(statistics.progress())
+                );
 
                 System.out.println(
-                        correctAnswers + " / " + nextThreshold
+                        profile.correctAnswers()
+                                + " / "
+                                + statistics.nextThreshold()
                 );
 
                 System.out.println(
                         "Осталось "
-                                + (nextThreshold - correctAnswers)
+                                + (statistics.nextThreshold()
+                                - profile.correctAnswers())
                                 + " правильных ответов!"
                 );
             }
@@ -416,17 +409,19 @@ public class ConsoleUI {
 
     private void showRating() {
 
-        if (database == null) {
+        if (statisticsService == null) {
             printDatabaseUnavailable();
             return;
         }
 
         try {
-            List<DatabaseManager.RankingEntry> ranking =
-                    database.getRanking();
+            UserStatisticsService.RatingStatistics rating =
+                    statisticsService.getRating(userId);
+
+            List<RankingEntry> ranking = rating.ranking();
 
             DatabaseManager.UserRanking userRanking =
-                    database.getUserRanking(userId);
+                    rating.userRanking();
 
             System.out.println();
             System.out.println(LINE);
@@ -445,7 +440,7 @@ public class ConsoleUI {
 
                 for (int i = 0; i < ranking.size(); i++) {
 
-                    DatabaseManager.RankingEntry entry =
+                    RankingEntry entry =
                             ranking.get(i);
 
                     String medal;
@@ -527,7 +522,7 @@ public class ConsoleUI {
 
     private void recordCompletedQuiz() {
 
-        if (database == null) {
+        if (statisticsService == null) {
             return;
         }
 
@@ -542,41 +537,24 @@ public class ConsoleUI {
         }
 
         try {
-
-            DatabaseManager.ProfileData before =
-                    database.getProfile(userId);
-
-            int oldCorrectAnswers =
-                    before == null ? 0 : before.correctAnswers();
-
-            String oldTitle = getTitle(oldCorrectAnswers);
-
-            database.recordQuizAttempt(
-                    userId,
-                    questionsCount,
-                    correctCount
-            );
+            String newTitle =
+                    statisticsService.recordCompletedQuiz(
+                            userId,
+                            questionsCount,
+                            correctCount
+                    );
 
             System.out.println(
                     "Результат викторины сохранён в базе данных."
             );
 
-            DatabaseManager.ProfileData after =
-                    database.getProfile(userId);
+            if (newTitle != null) {
 
-            if (after != null) {
-
-                String newTitle =
-                        getTitle(after.correctAnswers());
-
-                if (!oldTitle.equals(newTitle)) {
-
-                    System.out.println();
-                    System.out.println("🎉 НОВОЕ ДОСТИЖЕНИЕ!");
-                    System.out.println("Ты получила новый титул:");
-                    System.out.println(newTitle);
-                    System.out.println();
-                }
+                System.out.println();
+                System.out.println("🎉 НОВОЕ ДОСТИЖЕНИЕ!");
+                System.out.println("Ты получила новый титул:");
+                System.out.println(newTitle);
+                System.out.println();
             }
 
         } catch (SQLException e) {
@@ -587,55 +565,7 @@ public class ConsoleUI {
         }
     }
 
-    // ================= СИСТЕМА ТИТУЛОВ =================
 
-    private String getTitle(int correctAnswers) {
-
-        int index = 0;
-
-        for (int i = 0; i < TITLE_THRESHOLDS.length; i++) {
-            if (correctAnswers >= TITLE_THRESHOLDS[i]) {
-                index = i;
-            }
-        }
-
-        return TITLES[index];
-    }
-
-    private int getCurrentThreshold(int correctAnswers) {
-
-        int threshold = 0;
-
-        for (int value : TITLE_THRESHOLDS) {
-            if (correctAnswers >= value) {
-                threshold = value;
-            }
-        }
-
-        return threshold;
-    }
-
-    private int getNextThreshold(int correctAnswers) {
-
-        for (int threshold : TITLE_THRESHOLDS) {
-            if (correctAnswers < threshold) {
-                return threshold;
-            }
-        }
-
-        return -1;
-    }
-
-    private String getNextTitle(int correctAnswers) {
-
-        for (int i = 0; i < TITLE_THRESHOLDS.length; i++) {
-            if (correctAnswers < TITLE_THRESHOLDS[i]) {
-                return TITLES[i];
-            }
-        }
-
-        return null;
-    }
 
     private String createProgressBar(double progress) {
 
