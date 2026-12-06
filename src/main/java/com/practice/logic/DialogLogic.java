@@ -1,18 +1,33 @@
 
 package com.practice.logic;
 
+import com.practice.data.ProfileData;
+import com.practice.data.RankingEntry;
+import com.practice.data.UserRanking;
+
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 public class DialogLogic {
 
     private final QuestionProvider questionProvider;
+    private UserStatisticsService statisticsService;
     private final Map<String, UserSession> sessions = new HashMap<>();
 
     public DialogLogic(QuestionProvider questionProvider) {
         this.questionProvider = questionProvider;
+    }
+
+    // Подключаем сервис статистики (профиль и рейтинг)
+    public void setStatisticsService(UserStatisticsService statisticsService) {
+        this.statisticsService = statisticsService;
     }
 
     public String processInput(String userId, String input) {
@@ -40,6 +55,14 @@ public class DialogLogic {
 
         if (text.equalsIgnoreCase("/review")) {
             return startReview(session);
+        }
+
+        if (text.equalsIgnoreCase("/profile")) {
+            return getProfileMessage(userId);
+        }
+
+        if (text.equalsIgnoreCase("/rating")) {
+            return getRatingMessage(userId);
         }
 
         if (text.equalsIgnoreCase("/exit")
@@ -436,6 +459,223 @@ public class DialogLogic {
         }
 
         return true;
+    }
+
+    // ================= ПРОФИЛЬ И РЕЙТИНГ =================
+
+    private String getProfileMessage(String userId) {
+
+        if (statisticsService == null) {
+            return "Функция недоступна: нет подключения к базе данных.";
+        }
+
+        try {
+            UserStatisticsService.ProfileStatistics statistics =
+                    statisticsService.getProfile(userId);
+
+            if (statistics == null) {
+                return "Профиль пока не найден. Напиши /start.";
+            }
+
+            ProfileData profile = statistics.profile();
+
+            String displayName = profile.displayName();
+
+            if (displayName == null || displayName.isBlank()) {
+                displayName = "Пользователь";
+            }
+
+            DateTimeFormatter formatter =
+                    DateTimeFormatter.ofPattern("dd.MM.yyyy")
+                            .withZone(ZoneId.systemDefault());
+
+            String registrationDate =
+                    formatter.format(
+                            Instant.ofEpochMilli(profile.registeredAt())
+                    );
+
+            StringBuilder text = new StringBuilder();
+
+            text.append("🏆 <b>МОИ ДОСТИЖЕНИЯ</b>\n\n");
+
+            text.append("👤 <b>")
+                    .append(displayName)
+                    .append("</b>\n");
+
+            text.append("📅 В викторине с ")
+                    .append(registrationDate)
+                    .append("\n\n");
+
+            text.append("ТВОЙ ТИТУЛ:\n");
+            text.append(statistics.currentTitle().getDisplayName())
+                    .append("\n");
+            text.append(profile.correctAnswers())
+                    .append(" правильных ответов\n\n");
+
+            text.append("СТАТИСТИКА:\n");
+            text.append("🎮 Викторин пройдено: ")
+                    .append(profile.quizzesCompleted())
+                    .append("\n");
+            text.append("📖 Вопросов отвечено: ")
+                    .append(profile.questionsAnswered())
+                    .append("\n");
+            text.append("✅ Правильных ответов: ")
+                    .append(profile.correctAnswers())
+                    .append("\n");
+            text.append("🎯 Точность: ")
+                    .append(String.format(
+                            Locale.US,
+                            "%.1f%%",
+                            statistics.accuracy()))
+                    .append("\n\n");
+
+            if (statistics.nextThreshold() == -1) {
+
+                text.append("👑 Максимальный титул достигнут!\n");
+                text.append(createProgressBar(1.0))
+                        .append("\n");
+                text.append("Ты достиг вершины математических знаний!");
+
+            } else {
+
+                text.append("✨ СЛЕДУЮЩАЯ ЦЕЛЬ:\n");
+                text.append(statistics.nextTitle())
+                        .append("\n");
+                text.append(statistics.nextThreshold())
+                        .append(" правильных ответов\n\n");
+
+                text.append(createProgressBar(statistics.progress()))
+                        .append("\n");
+
+                text.append(profile.correctAnswers())
+                        .append(" / ")
+                        .append(statistics.nextThreshold())
+                        .append("\n");
+
+                text.append("Осталось ")
+                        .append(statistics.nextThreshold()
+                                - profile.correctAnswers())
+                        .append(" правильных ответов!");
+            }
+
+            return text.toString();
+
+        } catch (SQLException e) {
+
+            return "Не удалось загрузить профиль: " + e.getMessage();
+        }
+    }
+
+    private String getRatingMessage(String userId) {
+
+        if (statisticsService == null) {
+            return "Функция недоступна: нет подключения к базе данных.";
+        }
+
+        try {
+            UserStatisticsService.RatingStatistics rating =
+                    statisticsService.getRating(userId);
+
+            List<RankingEntry> ranking = rating.ranking();
+            UserRanking userRanking = rating.userRanking();
+
+            StringBuilder text = new StringBuilder();
+
+            text.append("🏆 <b>РЕЙТИНГ ИГРОКОВ</b>\n");
+            text.append("Лучшие игроки математической викторины\n\n");
+
+            if (ranking == null || ranking.isEmpty()) {
+
+                text.append("Пока рейтинг пуст.\n");
+                text.append("Пройди первую викторину и займи своё место!");
+
+            } else {
+
+                for (int i = 0; i < ranking.size(); i++) {
+
+                    RankingEntry entry = ranking.get(i);
+
+                    String medal;
+
+                    switch (i) {
+                        case 0 -> medal = "🥇";
+                        case 1 -> medal = "🥈";
+                        case 2 -> medal = "🥉";
+                        default -> medal = (i + 1) + ".";
+                    }
+
+                    String name = entry.displayName();
+
+                    if (name == null || name.isBlank()) {
+                        name = "Игрок";
+                    }
+
+                    text.append(medal)
+                            .append(" <b>")
+                            .append(name)
+                            .append("</b> — ")
+                            .append(entry.correctAnswers())
+                            .append("\n");
+                }
+            }
+
+            text.append("\n");
+            text.append("━━━━━━━━━━━━━━━━━━━\n\n");
+            text.append("👤 <b>ТВОЙ РЕЗУЛЬТАТ</b>\n");
+
+            if (userRanking == null) {
+
+                text.append("Ты пока не участвуешь в рейтинге.\n");
+                text.append("Пройди обычную викторину, чтобы получить место!");
+
+            } else {
+
+                text.append("Место: <b>№")
+                        .append(userRanking.rank())
+                        .append("</b>\n");
+
+                text.append("Правильных ответов: <b>")
+                        .append(userRanking.correctAnswers())
+                        .append("</b>\n\n");
+
+                if (userRanking.rank() == 1) {
+                    text.append("👑 Ты возглавляешь рейтинг!");
+                } else if (userRanking.rank() <= 3) {
+                    text.append("✨ Ты в тройке лучших! Так держать!");
+                } else {
+                    text.append("Продолжай играть и поднимайся выше!");
+                }
+            }
+
+            return text.toString();
+
+        } catch (SQLException e) {
+
+            return "Не удалось загрузить рейтинг: " + e.getMessage();
+        }
+    }
+
+    private String createProgressBar(double progress) {
+
+        int totalBlocks = 10;
+
+        progress = Math.max(0.0, Math.min(1.0, progress));
+
+        int filledBlocks =
+                (int) Math.floor(progress * totalBlocks);
+
+        StringBuilder bar = new StringBuilder();
+
+        for (int i = 0; i < totalBlocks; i++) {
+
+            if (i < filledBlocks) {
+                bar.append("█");
+            } else {
+                bar.append("░");
+            }
+        }
+
+        return bar.toString();
     }
 
     // ================= ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ =================

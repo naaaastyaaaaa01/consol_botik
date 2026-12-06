@@ -2,7 +2,6 @@
 package com.practice.ui;
 
 import com.practice.data.DatabaseManager;
-import com.practice.data.RankingEntry;
 import com.practice.logic.DialogLogic;
 import com.practice.logic.UserStatisticsService;
 
@@ -10,11 +9,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
-import java.util.List;
-import java.util.Locale;
 import java.util.Properties;
 import java.util.Scanner;
 import java.util.UUID;
@@ -95,6 +89,9 @@ public class ConsoleUI {
         this.statisticsService = database == null
                 ? null
                 : new UserStatisticsService(database);
+
+        // Передаём статистику в общую логику диалога
+        logic.setStatisticsService(statisticsService);
     }
 
     // ================= ДАННЫЕ ИГРОКА =================
@@ -292,232 +289,6 @@ public class ConsoleUI {
         System.out.println();
     }
 
-    // ================= ПРОФИЛЬ =================
-
-    private void showProfile() {
-
-        if (statisticsService == null) {
-            printDatabaseUnavailable();
-            return;
-        }
-
-        try {
-            UserStatisticsService.ProfileStatistics statistics =
-                    statisticsService.getProfile(userId);
-
-            if (statistics == null) {
-                System.out.println("Профиль пока не найден.");
-                return;
-            }
-
-            DatabaseManager.ProfileData profile =
-                    statistics.profile();
-
-            DateTimeFormatter formatter =
-                    DateTimeFormatter.ofPattern("dd.MM.yyyy")
-                            .withZone(ZoneId.systemDefault());
-
-            String registrationDate =
-                    formatter.format(
-                            Instant.ofEpochMilli(profile.registeredAt())
-                    );
-
-            System.out.println();
-            System.out.println(LINE);
-            System.out.println("              🏆 МОЙ ПРОФИЛЬ");
-            System.out.println(LINE);
-            System.out.println();
-
-            System.out.println("👤 " + getDisplayName());
-            System.out.println("📅 В викторине с " + registrationDate);
-            System.out.println();
-
-            System.out.println("ТВОЙ ТИТУЛ:");
-            System.out.println(statistics.currentTitle().getDisplayName());
-            System.out.println(
-                    profile.correctAnswers() + " правильных ответов"
-            );
-            System.out.println();
-
-            System.out.println("СТАТИСТИКА:");
-            System.out.println(
-                    "🎮 Викторин пройдено: " + profile.quizzesCompleted()
-            );
-            System.out.println(
-                    "📖 Вопросов отвечено: " + profile.questionsAnswered()
-            );
-            System.out.println(
-                    "✅ Правильных ответов: " + profile.correctAnswers()
-            );
-
-            System.out.printf(
-                    Locale.US,
-                    "🎯 Точность: %.1f%%%n",
-                    statistics.accuracy()
-            );
-
-            System.out.println();
-
-            if (statistics.nextThreshold() == -1) {
-
-                System.out.println("👑 Максимальный титул достигнут!");
-                System.out.println(createProgressBar(1.0));
-                System.out.println(
-                        "Ты достиг вершины математических знаний!"
-                );
-
-            } else {
-
-                System.out.println("✨ СЛЕДУЮЩАЯ ЦЕЛЬ:");
-                System.out.println(statistics.nextTitle());
-                System.out.println(
-                        statistics.nextThreshold() + " правильных ответов"
-                );
-
-                System.out.println();
-                System.out.println(
-                        createProgressBar(statistics.progress())
-                );
-
-                System.out.println(
-                        profile.correctAnswers()
-                                + " / "
-                                + statistics.nextThreshold()
-                );
-
-                System.out.println(
-                        "Осталось "
-                                + (statistics.nextThreshold()
-                                - profile.correctAnswers())
-                                + " правильных ответов!"
-                );
-            }
-
-            System.out.println();
-            System.out.println(LINE);
-            System.out.println();
-
-        } catch (SQLException e) {
-
-            System.out.println(
-                    "Не удалось загрузить профиль: " + e.getMessage()
-            );
-        }
-    }
-
-    // ================= РЕЙТИНГ =================
-
-    private void showRating() {
-
-        if (statisticsService == null) {
-            printDatabaseUnavailable();
-            return;
-        }
-
-        try {
-            UserStatisticsService.RatingStatistics rating =
-                    statisticsService.getRating(userId);
-
-            List<RankingEntry> ranking = rating.ranking();
-
-            DatabaseManager.UserRanking userRanking =
-                    rating.userRanking();
-
-            System.out.println();
-            System.out.println(LINE);
-            System.out.println("             🏆 РЕЙТИНГ ИГРОКОВ");
-            System.out.println(LINE);
-            System.out.println();
-
-            if (ranking == null || ranking.isEmpty()) {
-
-                System.out.println("Пока рейтинг пуст.");
-                System.out.println(
-                        "Пройди первую викторину и займи своё место!"
-                );
-
-            } else {
-
-                for (int i = 0; i < ranking.size(); i++) {
-
-                    RankingEntry entry =
-                            ranking.get(i);
-
-                    String medal;
-
-                    switch (i) {
-                        case 0 -> medal = "🥇";
-                        case 1 -> medal = "🥈";
-                        case 2 -> medal = "🥉";
-                        default -> medal = (i + 1) + ".";
-                    }
-
-                    String name = entry.displayName();
-
-                    if (name == null || name.isBlank()) {
-                        name = "Игрок";
-                    }
-
-                    System.out.println(
-                            medal + " " + name
-                                    + " — " + entry.correctAnswers()
-                    );
-                }
-            }
-
-            System.out.println();
-            System.out.println(SEPARATOR);
-            System.out.println();
-            System.out.println("ТВОЙ РЕЗУЛЬТАТ:");
-
-            if (userRanking == null) {
-
-                System.out.println(
-                        "Ты пока не участвуешь в рейтинге."
-                );
-
-                System.out.println(
-                        "Пройди обычную викторину, чтобы получить место!"
-                );
-
-            } else {
-
-                System.out.println(
-                        "Место: №" + userRanking.rank()
-                );
-
-                System.out.println(
-                        "Правильных ответов: "
-                                + userRanking.correctAnswers()
-                );
-
-                if (userRanking.rank() == 1) {
-                    System.out.println("👑 Ты возглавляешь рейтинг!");
-
-                } else if (userRanking.rank() <= 3) {
-                    System.out.println(
-                            "✨ Ты в тройке лучших! Так держать!"
-                    );
-
-                } else {
-                    System.out.println(
-                            "Продолжай играть и поднимайся выше!"
-                    );
-                }
-            }
-
-            System.out.println();
-            System.out.println(LINE);
-            System.out.println();
-
-        } catch (SQLException e) {
-
-            System.out.println(
-                    "Не удалось загрузить рейтинг: " + e.getMessage()
-            );
-        }
-    }
-
     // ================= СОХРАНЕНИЕ РЕЗУЛЬТАТА =================
 
     private void recordCompletedQuiz() {
@@ -567,40 +338,6 @@ public class ConsoleUI {
 
 
 
-    private String createProgressBar(double progress) {
-
-        int totalBlocks = 10;
-
-        progress = Math.max(0.0, Math.min(1.0, progress));
-
-        int filledBlocks =
-                (int) Math.floor(progress * totalBlocks);
-
-        StringBuilder bar = new StringBuilder("[");
-
-        for (int i = 0; i < totalBlocks; i++) {
-
-            if (i < filledBlocks) {
-                bar.append("#");
-            } else {
-                bar.append("-");
-            }
-        }
-
-        bar.append("]");
-
-        return bar.toString();
-    }
-
-    // ================= ОШИБКА БАЗЫ ДАННЫХ =================
-
-    private void printDatabaseUnavailable() {
-
-        System.out.println(
-                "Функция недоступна: нет подключения к базе данных."
-        );
-    }
-
     // ================= ЗАПУСК =================
 
     public void start() {
@@ -627,16 +364,6 @@ public class ConsoleUI {
                 System.out.println(SEPARATOR);
 
                 return;
-            }
-
-            if (input.equalsIgnoreCase("/profile")) {
-                showProfile();
-                continue;
-            }
-
-            if (input.equalsIgnoreCase("/rating")) {
-                showRating();
-                continue;
             }
 
             if (input.equalsIgnoreCase("/help")) {

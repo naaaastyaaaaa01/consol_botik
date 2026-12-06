@@ -19,12 +19,6 @@ public class UserRepository {
         this.database = database;
     }
 
-    // Сохраняем активность пользователя
-    public int recordActivity(String telegramId, String chatId)
-            throws SQLException {
-        return recordActivity(telegramId, chatId, null);
-    }
-
     // Сохраняем активность и имя пользователя
     public int recordActivity(
             String telegramId,
@@ -64,6 +58,7 @@ public class UserRepository {
     }
 
     // Получаем пользователей, которым пора отправить напоминание
+    // (консольные игроки сюда не попадают — напоминания только для Telegram)
     public List<UserForReminder> getUsersDueForReminder()
             throws SQLException {
 
@@ -77,6 +72,7 @@ public class UserRepository {
                     last_reminder IS NULL
                     OR last_reminder <= ?
                 )
+                AND chat_id <> 'console'
                 """;
 
         long now = System.currentTimeMillis();

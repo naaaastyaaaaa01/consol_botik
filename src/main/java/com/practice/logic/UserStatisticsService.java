@@ -2,7 +2,9 @@
 package com.practice.logic;
 
 import com.practice.data.DatabaseManager;
+import com.practice.data.ProfileData;
 import com.practice.data.RankingEntry;
+import com.practice.data.UserRanking;
 
 import java.sql.SQLException;
 import java.util.List;
@@ -19,7 +21,7 @@ public class UserStatisticsService {
     public ProfileStatistics getProfile(String userId)
             throws SQLException {
 
-        DatabaseManager.ProfileData profile =
+        ProfileData profile =
                 database.getProfile(userId);
 
         if (profile == null) {
@@ -70,7 +72,7 @@ public class UserStatisticsService {
         List<RankingEntry> ranking =
                 database.getRanking();
 
-        DatabaseManager.UserRanking userRanking =
+        UserRanking userRanking =
                 database.getUserRanking(userId);
 
         return new RatingStatistics(
@@ -94,7 +96,7 @@ public class UserStatisticsService {
             return null;
         }
 
-        DatabaseManager.ProfileData before =
+        ProfileData before =
                 database.getProfile(userId);
 
         int oldCorrectAnswers = before == null
@@ -111,7 +113,7 @@ public class UserStatisticsService {
                 correctCount
         );
 
-        DatabaseManager.ProfileData after =
+        ProfileData after =
                 database.getProfile(userId);
 
         if (after == null) {
@@ -131,7 +133,7 @@ public class UserStatisticsService {
 
     // Результат получения профиля
     public record ProfileStatistics(
-            DatabaseManager.ProfileData profile,
+            ProfileData profile,
             double accuracy,
             Title currentTitle,
             int nextThreshold,
@@ -143,7 +145,7 @@ public class UserStatisticsService {
     // Результат получения рейтинга
     public record RatingStatistics(
             List<RankingEntry> ranking,
-            DatabaseManager.UserRanking userRanking
+            UserRanking userRanking
     ) {
     }
 }

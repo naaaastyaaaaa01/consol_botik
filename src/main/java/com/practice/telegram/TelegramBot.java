@@ -2,7 +2,6 @@
 package com.practice.telegram;
 
 import com.practice.data.DatabaseManager;
-import com.practice.data.RankingEntry;
 import com.practice.logic.DialogLogic;
 import com.practice.logic.Topic;
 import com.practice.logic.Difficulty;
@@ -73,6 +72,9 @@ public class TelegramBot extends TelegramLongPollingBot {
             throw new RuntimeException(
                     "Не удалось подключиться к базе данных", e);
         }
+
+        // Подключаем статистику к общей логике диалога
+        logic.setStatisticsService(statisticsService);
 
         loadAdmins(properties);
         registerCommands();
@@ -225,22 +227,6 @@ public class TelegramBot extends TelegramLongPollingBot {
             return;
         }
 
-        // Команда просмотра профиля
-        if (command.equals("/profile")
-                || command.startsWith("/profile@")) {
-
-            showProfile(chatId, userId);
-            return;
-        }
-
-        // Команда рейтинга
-        if (command.equals("/rating")
-                || command.startsWith("/rating@")) {
-
-            showRating(chatId, userId);
-            return;
-        }
-
         // Если пользователь оставляет комментарий к жалобе
         if (pendingComplaints.containsKey(userId)) {
 
@@ -265,261 +251,6 @@ public class TelegramBot extends TelegramLongPollingBot {
         }
 
         sendBotResponse(chatId, userId, response);
-    }
-
-    // ================= РЕЙТИНГ ИГРОКОВ =================
-
-
-    private void showRating(String chatId, String userId) {
-
-        try {
-            UserStatisticsService.RatingStatistics statistics =
-                    statisticsService.getRating(userId);
-
-            List<RankingEntry> ranking = statistics.ranking();
-
-            DatabaseManager.UserRanking userRanking =
-                    statistics.userRanking();
-
-            StringBuilder text = new StringBuilder();
-
-            text.append("🏆 <b>РЕЙТИНГ ИГРОКОВ</b>\n");
-            text.append("<i>Лучшие игроки математической викторины</i>\n\n");
-
-            if (ranking == null || ranking.isEmpty()) {
-
-                text.append("Пока рейтинг пуст.\n");
-                text.append("Пройди первую викторину и займи своё место!");
-
-            } else {
-
-                for (int i = 0; i < ranking.size(); i++) {
-
-                    RankingEntry entry = ranking.get(i);
-
-                    String medal;
-
-                    switch (i) {
-                        case 0 -> medal = "🥇";
-                        case 1 -> medal = "🥈";
-                        case 2 -> medal = "🥉";
-                        default -> medal = (i + 1) + ".";
-                    }
-
-                    String name = entry.displayName();
-
-                    if (name == null || name.isBlank()) {
-                        name = "Игрок";
-                    }
-
-                    text.append(medal)
-                            .append(" <b>")
-                            .append(escapeHtml(name))
-                            .append("</b> — ")
-                            .append(entry.correctAnswers())
-                            .append("\n");
-                }
-            }
-
-            text.append("\n");
-            text.append("━━━━━━━━━━━━━━━━━━\n\n");
-            text.append("👤 <b>ТВОЙ РЕЗУЛЬТАТ</b>\n");
-
-            if (userRanking == null) {
-
-                text.append("Ты пока не участвовала в рейтинге.\n");
-                text.append("Пройди обычную викторину, чтобы получить место!");
-
-            } else {
-
-                text.append("Место: <b>№")
-                        .append(userRanking.rank())
-                        .append("</b>\n");
-
-                text.append("Правильных ответов: <b>")
-                        .append(userRanking.correctAnswers())
-                        .append("</b>\n\n");
-
-                if (userRanking.rank() == 1) {
-                    text.append("👑 <i>Ты возглавляешь рейтинг!</i>");
-                } else if (userRanking.rank() <= 3) {
-                    text.append("✨ <i>Ты в тройке лучших! Так держать!</i>");
-                } else {
-                    text.append("<i>Продолжай играть и поднимайся выше!</i>");
-                }
-            }
-
-            sendHtmlText(chatId, text.toString());
-
-        } catch (SQLException e) {
-
-            System.out.println(
-                    "Ошибка получения рейтинга: " + e.getMessage());
-
-            sendText(chatId,
-                    "Не удалось загрузить рейтинг. Попробуй позже.");
-        }
-    }
-
-
-    // ================= ПРОФИЛЬ =================
-
-
-    private void showProfile(String chatId, String userId) {
-
-        try {
-            UserStatisticsService.ProfileStatistics statistics =
-                    statisticsService.getProfile(userId);
-
-            if (statistics == null) {
-                sendText(chatId,
-                        "Профиль пока не найден. Напиши /start.");
-                return;
-            }
-
-            DatabaseManager.ProfileData profile = statistics.profile();
-
-            String displayName = profile.displayName();
-
-            if (displayName == null || displayName.isBlank()) {
-                displayName = "Пользователь";
-            }
-
-            DateTimeFormatter formatter =
-                    DateTimeFormatter.ofPattern("dd.MM.yyyy")
-                            .withZone(ZoneId.systemDefault());
-
-            String registrationDate =
-                    formatter.format(
-                            Instant.ofEpochMilli(profile.registeredAt()));
-
-            int questionsAnswered = profile.questionsAnswered();
-            int correctAnswers = profile.correctAnswers();
-            int quizzesCompleted = profile.quizzesCompleted();
-
-            double accuracy = statistics.accuracy();
-
-            String currentTitle =
-                    statistics.currentTitle().getDisplayName();
-
-            int nextThreshold = statistics.nextThreshold();
-            String nextTitle = statistics.nextTitle();
-
-            StringBuilder text = new StringBuilder();
-
-            text.append("🏆 <b>МОИ ДОСТИЖЕНИЯ</b>\n\n");
-
-            text.append("👤 <b>")
-                    .append(escapeHtml(displayName))
-                    .append("</b>\n");
-
-            text.append("📅 В викторине с ")
-                    .append(registrationDate)
-                    .append("\n\n");
-
-            text.append(currentTitle)
-                    .append("\n");
-
-            text.append("<i>")
-                    .append(correctAnswers)
-                    .append(" правильных ответов</i>\n");
-
-            text.append("\n");
-
-            text.append("🎮 Викторин пройдено: <b>")
-                    .append(quizzesCompleted)
-                    .append("</b>\n");
-
-            text.append("📖 Вопросов отвечено: <b>")
-                    .append(questionsAnswered)
-                    .append("</b>\n");
-
-            text.append("✅ Правильных ответов: <b>")
-                    .append(correctAnswers)
-                    .append("</b>\n");
-
-            text.append("🎯 Точность: <b>")
-                    .append(String.format(
-                            java.util.Locale.US,
-                            "%.1f%%",
-                            accuracy))
-                    .append("</b>\n");
-
-            text.append("\n");
-
-            if (nextThreshold == -1) {
-
-                text.append("👑 <b>Максимальный титул достигнут!</b>\n\n");
-
-                text.append(createProgressBar(1.0))
-                        .append("\n");
-
-                text.append("<i>Ты достиг вершины математических знаний!</i>");
-
-            } else {
-
-                double progress = statistics.progress();
-
-                text.append("✨ <b>Следующая цель</b>\n");
-
-                text.append(nextTitle)
-                        .append(" — ")
-                        .append(nextThreshold)
-                        .append(" правильных ответов\n\n");
-
-                text.append(createProgressBar(progress))
-                        .append("\n");
-
-                text.append("<b>")
-                        .append(correctAnswers)
-                        .append(" / ")
-                        .append(nextThreshold)
-                        .append("</b>\n");
-
-                text.append("Осталось ")
-                        .append(nextThreshold - correctAnswers)
-                        .append(" правильных ответов!\n\n");
-
-                text.append("<i>Каждый вопрос приближает тебя к вершине!</i>");
-            }
-
-            sendHtmlText(chatId, text.toString());
-
-        } catch (SQLException e) {
-
-            System.out.println(
-                    "Ошибка получения профиля: " + e.getMessage());
-
-            sendText(chatId,
-                    "Не удалось загрузить профиль. Попробуй позже.");
-        }
-    }
-
-
-
-
-
-    private String createProgressBar(double progress) {
-
-        int totalBlocks = 10;
-
-        progress = Math.max(0.0, Math.min(1.0, progress));
-
-        int filledBlocks =
-                (int) Math.floor(progress * totalBlocks);
-
-        StringBuilder bar = new StringBuilder();
-
-        for (int i = 0; i < totalBlocks; i++) {
-
-            if (i < filledBlocks) {
-                bar.append("█");
-            } else {
-                bar.append("░");
-            }
-        }
-
-        return bar.toString();
     }
 
     // ================= УЧЁТ ВИКТОРИН =================

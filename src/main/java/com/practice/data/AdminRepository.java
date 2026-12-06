@@ -15,7 +15,7 @@ public class AdminRepository {
     }
 
     // Добавляем администратора или обновляем его имя
-    public int addAdmin(String telegramId, String name)
+    public void addAdmin(String telegramId, String name)
             throws SQLException {
 
         String sql = """
@@ -32,7 +32,7 @@ public class AdminRepository {
             statement.setString(1, telegramId);
             statement.setString(2, name);
 
-            return statement.executeUpdate();
+            statement.executeUpdate();
         }
     }
 

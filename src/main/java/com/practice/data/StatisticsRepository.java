@@ -17,7 +17,7 @@ public class StatisticsRepository {
     }
 
     // Получаем профиль пользователя
-    public DatabaseManager.ProfileData getProfile(String telegramId)
+    public ProfileData getProfile(String telegramId)
             throws SQLException {
 
         String sql = """
@@ -42,7 +42,7 @@ public class StatisticsRepository {
 
             try (ResultSet result = statement.executeQuery()) {
                 if (result.next()) {
-                    return new DatabaseManager.ProfileData(
+                    return new ProfileData(
                             result.getString("display_name"),
                             result.getLong("registered_at"),
                             result.getInt("quizzes_completed"),
@@ -96,7 +96,7 @@ public class StatisticsRepository {
     }
 
     // Получаем место пользователя в рейтинге
-    public DatabaseManager.UserRanking getUserRanking(String telegramId)
+    public UserRanking getUserRanking(String telegramId)
             throws SQLException {
 
         String sql = """
@@ -140,7 +140,7 @@ public class StatisticsRepository {
 
             try (ResultSet result = statement.executeQuery()) {
                 if (result.next()) {
-                    return new DatabaseManager.UserRanking(
+                    return new UserRanking(
                             result.getInt("player_rank"),
                             result.getString("display_name"),
                             result.getInt("total_correct")

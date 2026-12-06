@@ -56,7 +56,9 @@ public class DatabaseManager {
                     telegram_id TEXT PRIMARY KEY,
                     chat_id TEXT NOT NULL,
                     last_activity BIGINT NOT NULL,
-                    last_reminder BIGINT
+                    last_reminder BIGINT,
+                    display_name TEXT,
+                    registered_at BIGINT
                 )
                 """;
 
@@ -96,33 +98,10 @@ public class DatabaseManager {
             statement.execute(complaintsTable);
             statement.execute(adminsTable);
             statement.execute(quizAttemptsTable);
-
-            // Добавляем новые столбцы в существующую таблицу
-            statement.execute("""
-                    ALTER TABLE users
-                    ADD COLUMN IF NOT EXISTS display_name TEXT
-                    """);
-
-            statement.execute("""
-                    ALTER TABLE users
-                    ADD COLUMN IF NOT EXISTS registered_at BIGINT
-                    """);
-
-            // Заполняем дату регистрации старых пользователей
-            statement.execute("""
-                    UPDATE users
-                    SET registered_at = last_activity
-                    WHERE registered_at IS NULL
-                    """);
         }
     }
 
     // Сохраняем активность пользователя
-    public int recordActivity(String telegramId, String chatId)
-            throws SQLException {
-        return userRepository.recordActivity(telegramId, chatId);
-    }
-
     public int recordActivity(
             String telegramId,
             String chatId,
@@ -155,16 +134,6 @@ public class DatabaseManager {
         return statisticsRepository.getProfile(telegramId);
     }
 
-    // Данные профиля
-    public record ProfileData(
-            String displayName,
-            long registeredAt,
-            int quizzesCompleted,
-            int questionsAnswered,
-            int correctAnswers
-    ) {
-    }
-
     // Получаем топ-10 пользователей рейтинга
     public List<RankingEntry> getRanking()
             throws SQLException {
@@ -175,16 +144,6 @@ public class DatabaseManager {
     public UserRanking getUserRanking(String telegramId)
             throws SQLException {
         return statisticsRepository.getUserRanking(telegramId);
-    }
-
-
-
-    // Место пользователя в общем рейтинге
-    public record UserRanking(
-            int rank,
-            String displayName,
-            int correctAnswers
-    ) {
     }
 
     // Получаем пользователей, которым пора отправить напоминание
@@ -224,9 +183,9 @@ public class DatabaseManager {
     }
 
     // Добавляем администратора
-    public int addAdmin(String telegramId, String name)
+    public void addAdmin(String telegramId, String name)
             throws SQLException {
-        return adminRepository.addAdmin(telegramId, name);
+        adminRepository.addAdmin(telegramId, name);
     }
 
     // Проверяем, является ли пользователь администратором
