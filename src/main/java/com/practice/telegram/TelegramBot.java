@@ -1,6 +1,8 @@
 
 package com.practice.telegram;
 
+import com.practice.ai.DeepSeekClient;
+import com.practice.ai.ProfileLoader;
 import com.practice.data.DatabaseManager;
 import com.practice.logic.DialogLogic;
 import com.practice.logic.Topic;
@@ -8,8 +10,10 @@ import com.practice.logic.Difficulty;
 import com.practice.logic.UserStatisticsService;
 
 import org.telegram.telegrambots.bots.TelegramLongPollingBot;
+import org.telegram.telegrambots.meta.api.methods.ActionType;
 import org.telegram.telegrambots.meta.api.methods.AnswerCallbackQuery;
 import org.telegram.telegrambots.meta.api.methods.commands.SetMyCommands;
+import org.telegram.telegrambots.meta.api.methods.send.SendChatAction;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
 import org.telegram.telegrambots.meta.api.objects.Update;
 import org.telegram.telegrambots.meta.api.objects.CallbackQuery;
@@ -31,6 +35,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.Properties;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -45,6 +51,13 @@ public class TelegramBot extends TelegramLongPollingBot {
 
     private final Map<String, ComplaintDraft> pendingComplaints =
             new HashMap<>();
+
+    // Нейросеть для объяснения тем (null, если ключ не задан)
+    private final DeepSeekClient ai;
+
+    // Потоки для запросов к нейросети
+    private final ExecutorService aiExecutor =
+            Executors.newVirtualThreadPerTaskExecutor();
 
     private static final Pattern CARD_FRAME_PATTERN =
             Pattern.compile("(?m)┌─+┐\\R│.*│\\R└─+┘");
@@ -64,6 +77,18 @@ public class TelegramBot extends TelegramLongPollingBot {
         this.logic = logic;
         this.botUsername =
                 getRequiredProperty(properties, "bot.username");
+
+        // Подключаем нейросеть для объяснения тем (если задан ключ)
+        String deepSeekKey = properties.getProperty("deepseek.api.key");
+
+        if (deepSeekKey != null && !deepSeekKey.isBlank()) {
+            this.ai = new DeepSeekClient(properties, new ProfileLoader());
+            System.out.println("Нейросеть для объяснения тем подключена.");
+        } else {
+            this.ai = null;
+            System.out.println("Ключ deepseek.api.key не задан: "
+                    + "помощь с вопросами недоступна.");
+        }
 
         try {
             this.database = new DatabaseManager();
@@ -237,6 +262,12 @@ public class TelegramBot extends TelegramLongPollingBot {
             }
 
             saveComplaint(userId, chatId, command);
+            return;
+        }
+
+        // Если во время викторины пользователь задаёт вопрос нейросети
+        if (isAiQuestion(userId, command)) {
+            handleAiQuestion(userId, chatId, command);
             return;
         }
 
@@ -562,6 +593,13 @@ public class TelegramBot extends TelegramLongPollingBot {
             keyboard.add(answerRow);
         }
 
+        // Кнопки «Помощь с вопросом» и «Пожаловаться» — в одном ряду
+        InlineKeyboardButton helpButton =
+                new InlineKeyboardButton();
+
+        helpButton.setText("💡 Помощь с вопросом");
+        helpButton.setCallbackData("help:" + questionIndex);
+
         InlineKeyboardButton complaintButton =
                 new InlineKeyboardButton();
 
@@ -569,11 +607,12 @@ public class TelegramBot extends TelegramLongPollingBot {
         complaintButton.setCallbackData(
                 "complaint:" + questionIndex);
 
-        List<InlineKeyboardButton> complaintRow =
+        List<InlineKeyboardButton> helpRow =
                 new ArrayList<>();
 
-        complaintRow.add(complaintButton);
-        keyboard.add(complaintRow);
+        helpRow.add(helpButton);
+        helpRow.add(complaintButton);
+        keyboard.add(helpRow);
 
         InlineKeyboardMarkup markup =
                 new InlineKeyboardMarkup();
@@ -637,6 +676,16 @@ public class TelegramBot extends TelegramLongPollingBot {
 
         if (data.startsWith("complaint:")) {
             handleComplaintCallback(data, userId, chatId);
+            return;
+        }
+
+        if (data.startsWith("help:")) {
+            handleHelpCallback(data, userId, chatId);
+            return;
+        }
+
+        if (data.startsWith("back:")) {
+            handleBackCallback(userId, chatId);
             return;
         }
 
@@ -834,6 +883,171 @@ public class TelegramBot extends TelegramLongPollingBot {
 
             sendText(chatId,
                     "Не удалось обновить статус жалобы.");
+        }
+    }
+
+    // ================= ПОМОЩЬ НЕЙРОСЕТИ =================
+
+    private void handleHelpCallback(
+            String data,
+            String userId,
+            String chatId
+    ) {
+
+        try {
+            int questionIndex = Integer.parseInt(
+                    data.substring("help:".length()));
+
+            int currentQuestionIndex =
+                    logic.getCurrentQuestionIndex(userId);
+
+            if (currentQuestionIndex != questionIndex) {
+                sendText(chatId,
+                        "Этот вопрос уже неактуален. "
+                                + "Используй кнопку на последней карточке.");
+                return;
+            }
+
+            if (ai == null) {
+                sendText(chatId, "ИИ временно недоступен.");
+                return;
+            }
+
+            String questionText =
+                    logic.getQuestionText(questionIndex);
+
+            String topicTitle =
+                    logic.getQuestionTopic(questionIndex);
+
+            sendChatAction(chatId);
+            aiExecutor.submit(
+                    () -> askAi(chatId, topicTitle, questionText)
+            );
+
+        } catch (NumberFormatException e) {
+            sendText(chatId, "Не удалось обработать этот запрос.");
+        }
+    }
+
+    // Вопрос с клавиатуры во время викторины
+    // считаем вопросом к нейросети
+    private boolean isAiQuestion(String userId, String input) {
+
+        if (ai == null) {
+            return false;
+        }
+
+        if (!logic.isAwaitingAnswer(userId)) {
+            return false;
+        }
+
+        if (input.startsWith("/")
+                || input.equalsIgnoreCase("подсказка")
+                || input.matches("[1-4]")) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private void handleAiQuestion(
+            String userId,
+            String chatId,
+            String question
+    ) {
+
+        String topicTitle = logic.getQuestionTopic(
+                logic.getCurrentQuestionIndex(userId)
+        );
+
+        sendChatAction(chatId);
+        aiExecutor.submit(
+                () -> askAi(chatId, topicTitle, question)
+        );
+    }
+
+    private void askAi(
+            String chatId,
+            String topicTitle,
+            String questionText
+    ) {
+
+        String answer;
+
+        try {
+            answer = ai.getAnswer(topicTitle, questionText);
+        } catch (Exception e) {
+            System.out.println(
+                    "Ошибка запроса к нейросети: " + e.getMessage());
+            answer = "Не получилось получить подсказку, "
+                    + "попробуй ещё раз через минуту.";
+        }
+
+        sendAiAnswer(chatId, answer);
+    }
+
+    // Ответ нейросети с кнопкой возврата к вопросу
+    private void sendAiAnswer(String chatId, String answer) {
+
+        SendMessage message = new SendMessage();
+        message.setChatId(chatId);
+        message.setText(escapeHtml(answer));
+        message.setParseMode("HTML");
+
+        InlineKeyboardButton backButton =
+                new InlineKeyboardButton();
+
+        backButton.setText("🔙 Вернуться к вопросу");
+        backButton.setCallbackData("back:question");
+
+        List<InlineKeyboardButton> backRow =
+                new ArrayList<>();
+
+        backRow.add(backButton);
+
+        List<List<InlineKeyboardButton>> keyboard =
+                new ArrayList<>();
+
+        keyboard.add(backRow);
+
+        InlineKeyboardMarkup markup =
+                new InlineKeyboardMarkup();
+
+        markup.setKeyboard(keyboard);
+        message.setReplyMarkup(markup);
+
+        try {
+            execute(message);
+        } catch (TelegramApiException e) {
+            System.out.println(
+                    "Ошибка отправки ответа нейросети: " + e.getMessage());
+        }
+    }
+
+    // Показываем карточку вопроса заново
+    private void handleBackCallback(String userId, String chatId) {
+
+        String response = logic.getCurrentQuestionMessage(userId);
+
+        if (response == null) {
+            sendText(chatId,
+                    "Викторина уже завершена. /restart — начать заново.");
+            return;
+        }
+
+        sendBotResponse(chatId, userId, response);
+    }
+
+    private void sendChatAction(String chatId) {
+
+        try {
+            SendChatAction action = new SendChatAction();
+            action.setChatId(chatId);
+            action.setAction(ActionType.TYPING);
+            execute(action);
+        } catch (TelegramApiException e) {
+            System.out.println(
+                    "Не удалось отправить статус печати: " + e.getMessage());
         }
     }
 

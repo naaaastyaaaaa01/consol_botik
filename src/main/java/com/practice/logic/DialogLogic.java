@@ -124,6 +124,19 @@ public class DialogLogic {
         return question.getOptions().clone();
     }
 
+    // Текст текущей карточки вопроса
+    // (для кнопки «Вернуться к вопросу» после помощи)
+    public String getCurrentQuestionMessage(String userId) {
+
+        UserSession session = sessions.get(userId);
+
+        if (session == null || !isAwaitingAnswer(userId)) {
+            return null;
+        }
+
+        return formatCurrent(session);
+    }
+
     // ================= ДАННЫЕ ЗАВЕРШЁННОГО РАУНДА =================
 
     public boolean isReviewMode(String userId) {
@@ -748,5 +761,23 @@ public class DialogLogic {
                 questionProvider.getQuestionByIndex(providerIndex);
 
         return question.getText();
+    }
+
+    // Название темы вопроса (нужно для объяснения нейросетью)
+    public String getQuestionTopic(int providerIndex) {
+
+        if (providerIndex < 0
+                || providerIndex >= questionProvider.getTotalQuestions()) {
+            return null;
+        }
+
+        Question question =
+                questionProvider.getQuestionByIndex(providerIndex);
+
+        if (question.getTopic() == null) {
+            return null;
+        }
+
+        return question.getTopic().getTitle();
     }
 }

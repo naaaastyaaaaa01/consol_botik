@@ -194,4 +194,24 @@ class DialogLogicTest {
 
         assertTrue(result.contains("Выбери тему"));
     }
+
+    // 14. Текущую карточку можно запросить повторно
+    // (для кнопки «Вернуться к вопросу»)
+    @Test
+    void currentQuestionMessageCanBeRequestedAgain() {
+        DialogLogic logic = new DialogLogic(new InMemoryQuestionProvider());
+        startQuiz(logic, "user1", "0", "0");
+
+        String card = logic.getCurrentQuestionMessage("user1");
+
+        assertNotNull(card);
+        assertTrue(card.contains("КАРТОЧКА 1 /"));
+        assertTrue(card.contains(
+                "Что такое линейно зависимый набор векторов?"));
+
+        // после завершения викторины карточки больше нет
+        logic.processInput("user1", "/exit");
+
+        assertNull(logic.getCurrentQuestionMessage("user1"));
+    }
 }
