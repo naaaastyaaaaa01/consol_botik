@@ -1,6 +1,7 @@
 
 package com.practice.logic;
 
+import com.practice.data.CasinoRepository;
 import com.practice.data.ProfileData;
 import com.practice.data.RankingEntry;
 import com.practice.data.UserRanking;
@@ -19,6 +20,7 @@ public class DialogLogic {
 
     private final QuestionProvider questionProvider;
     private UserStatisticsService statisticsService;
+    private CasinoLogic casinoLogic;
     private final Map<String, UserSession> sessions = new HashMap<>();
 
     public DialogLogic(QuestionProvider questionProvider) {
@@ -30,14 +32,44 @@ public class DialogLogic {
         this.statisticsService = statisticsService;
     }
 
+    // Подключаем режим казино (нужна база данных)
+    public void setCasinoRepository(CasinoRepository casinoRepository) {
+        if (casinoRepository != null) {
+            this.casinoLogic =
+                    new CasinoLogic(questionProvider, casinoRepository);
+        }
+    }
+
     public String processInput(String userId, String input) {
+
+        String text = input == null ? "" : input.trim();
+
+        // Команды викторины внутри казино возвращают к викторине
+        if (casinoLogic != null
+                && casinoLogic.isActive(userId)
+                && isQuizCommand(text)) {
+            casinoLogic.deactivate(userId);
+        }
+
+        // Режим казино перехватывает ввод раньше викторины
+        if (casinoLogic != null
+                && !isQuizCommand(text)
+                && (casinoLogic.isActive(userId)
+                    || text.equalsIgnoreCase("/casino")
+                    || text.equalsIgnoreCase("/casinorating"))) {
+            return handleCasinoInput(userId, text);
+        }
+
+        if (text.equalsIgnoreCase("/casino")
+                || text.equalsIgnoreCase("/casinorating")) {
+            return "Казино недоступно: "
+                    + "нет подключения к базе данных.";
+        }
 
         UserSession session = sessions.computeIfAbsent(
                 userId,
                 id -> new UserSession()
         );
-
-        String text = input == null ? "" : input.trim();
 
         if (text.equalsIgnoreCase("/start")) {
             session.setStage(UserSession.Stage.CHOOSE_TOPIC);
@@ -691,6 +723,61 @@ public class DialogLogic {
         return bar.toString();
     }
 
+    // ================= КАЗИНО =================
+
+    // Команды викторины, которые работают и внутри казино
+    private boolean isQuizCommand(String text) {
+
+        return text.equalsIgnoreCase("/start")
+                || text.equalsIgnoreCase("/help")
+                || text.equalsIgnoreCase("/profile")
+                || text.equalsIgnoreCase("/rating")
+                || text.equalsIgnoreCase("/restart")
+                || text.equalsIgnoreCase("/hint")
+                || text.equalsIgnoreCase("/review");
+    }
+
+    // Ввод внутри казино или его команды
+    private String handleCasinoInput(String userId, String text) {
+
+        String casinoResponse = casinoLogic.processInput(userId, text);
+
+        // После выхода из казино показываем текущий вопрос викторины
+        if (!casinoLogic.isActive(userId)
+                && (text.equalsIgnoreCase("/exit")
+                    || text.equalsIgnoreCase("exit")
+                    || text.equalsIgnoreCase("выйти"))) {
+
+            String quizCard = getCurrentQuestionMessage(userId);
+
+            if (quizCard != null) {
+                return casinoResponse + "\n\n" + quizCard;
+            }
+        }
+
+        return casinoResponse;
+    }
+
+    public boolean isInCasino(String userId) {
+        return casinoLogic != null && casinoLogic.isActive(userId);
+    }
+
+    public CasinoSession.Stage getCasinoStage(String userId) {
+        return casinoLogic == null ? null : casinoLogic.getStage(userId);
+    }
+
+    public String[] getCasinoOptions(String userId) {
+        return casinoLogic == null
+                ? new String[0]
+                : casinoLogic.getOptions(userId);
+    }
+
+    public int getCasinoQuestionIndex(String userId) {
+        return casinoLogic == null
+                ? -1
+                : casinoLogic.getCurrentQuestionIndex(userId);
+    }
+
     // ================= ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ =================
 
     private int parseNumber(String text) {
@@ -725,6 +812,8 @@ public class DialogLogic {
                 + "/review — повторить вопросы, в которых были ошибки\n"
                 + "/profile — показать профиль игрока\n"
                 + "/restart — начать заново (выбор темы и сложности)\n"
+                + "/casino — математическое казино со ставками\n"
+                + "/casinorating — рейтинг казино\n"
                 + "/exit — завершить игру.";
     }
 

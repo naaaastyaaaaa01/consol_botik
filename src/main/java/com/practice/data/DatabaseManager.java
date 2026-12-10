@@ -58,6 +58,7 @@ public class DatabaseManager {
                     last_activity BIGINT NOT NULL,
                     last_reminder BIGINT,
                     display_name TEXT,
+                    username TEXT,
                     registered_at BIGINT
                 )
                 """;
@@ -91,6 +92,26 @@ public class DatabaseManager {
                 )
                 """;
 
+        String casinoWalletsTable = """
+                CREATE TABLE IF NOT EXISTS casino_wallets (
+                    telegram_id TEXT PRIMARY KEY,
+                    chips INTEGER NOT NULL,
+                    last_free_chips BIGINT
+                )
+                """;
+
+        String casinoBetsTable = """
+                CREATE TABLE IF NOT EXISTS casino_bets (
+                    id BIGSERIAL PRIMARY KEY,
+                    telegram_id TEXT NOT NULL,
+                    question_index INTEGER,
+                    stake INTEGER NOT NULL,
+                    won BOOLEAN NOT NULL,
+                    profit INTEGER NOT NULL,
+                    created_at BIGINT NOT NULL
+                )
+                """;
+
         try (Connection connection = connect();
              Statement statement = connection.createStatement()) {
 
@@ -98,6 +119,14 @@ public class DatabaseManager {
             statement.execute(complaintsTable);
             statement.execute(adminsTable);
             statement.execute(quizAttemptsTable);
+            statement.execute(casinoWalletsTable);
+            statement.execute(casinoBetsTable);
+
+            // Ник пользователя для существующих баз данных
+            statement.execute("""
+                    ALTER TABLE users
+                    ADD COLUMN IF NOT EXISTS username TEXT
+                    """);
         }
     }
 
@@ -112,6 +141,27 @@ public class DatabaseManager {
                 chatId,
                 displayName
         );
+    }
+
+    // Сохраняем активность с ником пользователя
+    public int recordActivity(
+            String telegramId,
+            String chatId,
+            String displayName,
+            String username
+    ) throws SQLException {
+        return userRepository.recordActivity(
+                telegramId,
+                chatId,
+                displayName,
+                username
+        );
+    }
+
+    // Находим telegram_id игрока по нику (@username)
+    public String findTelegramIdByUsername(String username)
+            throws SQLException {
+        return userRepository.findTelegramIdByUsername(username);
     }
 
     // Сохраняем завершённую викторину
