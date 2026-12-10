@@ -1,16 +1,24 @@
 
 package com.practice.telegram;
 
+import com.practice.ai.DeepSeekClient;
+import com.practice.ai.ProfileLoader;
 import com.practice.data.DatabaseManager;
 import com.practice.logic.DialogLogic;
 import com.practice.logic.Topic;
 import com.practice.logic.Difficulty;
+import com.practice.logic.UserStatisticsService;
 
 import org.telegram.telegrambots.bots.TelegramLongPollingBot;
+import org.telegram.telegrambots.meta.api.methods.ActionType;
 import org.telegram.telegrambots.meta.api.methods.AnswerCallbackQuery;
+import org.telegram.telegrambots.meta.api.methods.commands.SetMyCommands;
+import org.telegram.telegrambots.meta.api.methods.send.SendChatAction;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
 import org.telegram.telegrambots.meta.api.objects.Update;
 import org.telegram.telegrambots.meta.api.objects.CallbackQuery;
+import org.telegram.telegrambots.meta.api.objects.commands.BotCommand;
+import org.telegram.telegrambots.meta.api.objects.commands.scope.BotCommandScopeDefault;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
 import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
@@ -27,6 +35,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.Properties;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -34,34 +44,70 @@ import java.util.regex.Pattern;
 public class TelegramBot extends TelegramLongPollingBot {
 
     private final DialogLogic logic;
-    private final String botToken;
+
     private final String botUsername;
     private final DatabaseManager database;
+    private final UserStatisticsService statisticsService;
 
     private final Map<String, ComplaintDraft> pendingComplaints =
             new HashMap<>();
 
-    // Находим три строки рамки карточки
+    // Нейросеть для объяснения тем (null, если ключ не задан)
+    private final DeepSeekClient ai;
+
+    // Потоки для запросов к нейросети
+    private final ExecutorService aiExecutor =
+            Executors.newVirtualThreadPerTaskExecutor();
+
     private static final Pattern CARD_FRAME_PATTERN =
             Pattern.compile("(?m)┌─+┐\\R│.*│\\R└─+┘");
 
-    // Находим только разрешённые теги жирного текста
     private static final Pattern BOLD_TAG_PATTERN =
             Pattern.compile("</?b>");
 
+
+
     public TelegramBot(DialogLogic logic) {
+        this(logic, loadProperties());
+    }
+
+    private TelegramBot(DialogLogic logic, Properties properties) {
+        super(getRequiredProperty(properties, "bot.token"));
+
         this.logic = logic;
+        this.botUsername =
+                getRequiredProperty(properties, "bot.username");
+
+        // Подключаем нейросеть для объяснения тем (если задан ключ)
+        String deepSeekKey = properties.getProperty("deepseek.api.key");
+
+        if (deepSeekKey != null && !deepSeekKey.isBlank()) {
+            this.ai = new DeepSeekClient(properties, new ProfileLoader());
+            System.out.println("Нейросеть для объяснения тем подключена.");
+        } else {
+            this.ai = null;
+            System.out.println("Ключ deepseek.api.key не задан: "
+                    + "помощь с вопросами недоступна.");
+        }
 
         try {
             this.database = new DatabaseManager();
+            this.statisticsService = new UserStatisticsService(database);
         } catch (SQLException e) {
             throw new RuntimeException(
                     "Не удалось подключиться к базе данных", e);
         }
 
+        // Подключаем статистику к общей логике диалога
+        logic.setStatisticsService(statisticsService);
+
+        loadAdmins(properties);
+        registerCommands();
+    }
+
+    private static Properties loadProperties() {
         Properties properties = new Properties();
 
-        // Читаем bot.properties в кодировке UTF-8
         try (InputStreamReader reader =
                      new InputStreamReader(
                              new FileInputStream("bot.properties"),
@@ -74,15 +120,51 @@ public class TelegramBot extends TelegramLongPollingBot {
                     "Не удалось загрузить bot.properties", e);
         }
 
-        botToken = properties.getProperty("bot.token");
-        botUsername = properties.getProperty("bot.username");
+        return properties;
+    }
 
-        if (botToken == null || botUsername == null) {
+    private static String getRequiredProperty(
+            Properties properties,
+            String key
+    ) {
+        String value = properties.getProperty(key);
+
+        if (value == null || value.isBlank()) {
             throw new RuntimeException(
-                    "В bot.properties не указаны токен или имя бота");
+                    "В bot.properties не указано свойство: " + key);
         }
 
-        loadAdmins(properties);
+        return value.trim();
+    }
+
+
+    // ================= РЕГИСТРАЦИЯ КОМАНД TELEGRAM =================
+
+    private void registerCommands() {
+
+        List<BotCommand> commands = new ArrayList<>();
+
+        commands.add(new BotCommand("help", "Показать справку"));
+        commands.add(new BotCommand("hint", "Подсказка к текущему вопросу"));
+        commands.add(new BotCommand("review", "Повторить вопросы с ошибками"));
+        commands.add(new BotCommand("restart", "Начать заново"));
+        commands.add(new BotCommand("exit", "Завершить игру"));
+        commands.add(new BotCommand("profile", "Моя статистика"));
+        commands.add(new BotCommand("rating", "Рейтинг игроков"));
+
+        SetMyCommands setMyCommands = new SetMyCommands();
+        setMyCommands.setCommands(commands);
+        setMyCommands.setScope(new BotCommandScopeDefault());
+        setMyCommands.setLanguageCode("ru");
+
+        try {
+            execute(setMyCommands);
+            System.out.println("Команды Telegram успешно зарегистрированы!");
+        } catch (TelegramApiException e) {
+            System.out.println(
+                    "Не удалось зарегистрировать команды Telegram: "
+                            + e.getMessage());
+        }
     }
 
     // ================= АДМИНИСТРАТОРЫ =================
@@ -152,7 +234,9 @@ public class TelegramBot extends TelegramLongPollingBot {
         String command =
                 update.getMessage().getText().trim();
 
-        recordActivity(userId, chatId);
+        String displayName = getDisplayName(update);
+
+        recordActivity(userId, chatId, displayName);
 
         // Команда просмотра жалоб
         if (command.equals("/complaints")
@@ -181,11 +265,92 @@ public class TelegramBot extends TelegramLongPollingBot {
             return;
         }
 
+        // Если во время викторины пользователь задаёт вопрос нейросети
+        if (isAiQuestion(userId, command)) {
+            handleAiQuestion(userId, chatId, command);
+            return;
+        }
+
+        boolean finishingRegularQuiz =
+                isRegularQuizAnswer(userId, command);
+
         String response =
                 logic.processInput(userId, command);
 
+        if (finishingRegularQuiz && logic.isFinished(userId)) {
+            recordCompletedQuiz(userId, chatId);
+        }
+
         sendBotResponse(chatId, userId, response);
     }
+
+    // ================= УЧЁТ ВИКТОРИН =================
+
+    private boolean isRegularQuizAnswer(
+            String userId,
+            String input
+    ) {
+
+        if (!logic.isAwaitingAnswer(userId)) {
+            return false;
+        }
+
+        if (logic.isReviewMode(userId)) {
+            return false;
+        }
+
+        return input.matches("[1-4]");
+    }
+
+
+    private void recordCompletedQuiz(
+            String userId,
+            String chatId
+    ) {
+
+        try {
+
+            int questionsCount =
+                    logic.getRoundQuestionCount(userId);
+
+            int correctCount =
+                    logic.getRoundCorrectCount(userId);
+
+            if (questionsCount <= 0) {
+                return;
+            }
+
+            String newTitle =
+                    statisticsService.recordCompletedQuiz(
+                            userId,
+                            questionsCount,
+                            correctCount
+                    );
+
+            System.out.println(
+                    "Сохранена завершённая викторина пользователя "
+                            + userId);
+
+            if (newTitle != null) {
+
+                sendHtmlText(
+                        chatId,
+                        "🎉 <b>НОВОЕ ДОСТИЖЕНИЕ!</b>\n\n"
+                                + "Ты получила новый титул:\n"
+                                + newTitle
+                                + "\n\n"
+                                + "✨ Продолжай в том же духе!"
+                );
+            }
+
+        } catch (SQLException e) {
+
+            System.out.println(
+                    "Ошибка сохранения результата викторины: "
+                            + e.getMessage());
+        }
+    }
+
 
     // ================= ОТПРАВКА ОТВЕТА БОТА =================
 
@@ -199,7 +364,6 @@ public class TelegramBot extends TelegramLongPollingBot {
         message.setChatId(chatId);
         message.setParseMode("HTML");
 
-        // Меню выбора темы
         if (logic.isChoosingTopic(userId)) {
 
             message.setText(
@@ -210,10 +374,7 @@ public class TelegramBot extends TelegramLongPollingBot {
 
             message.setReplyMarkup(createTopicKeyboard());
 
-        }
-
-        // Меню выбора сложности
-        else if (logic.isChoosingDifficulty(userId)) {
+        } else if (logic.isChoosingDifficulty(userId)) {
 
             message.setText(
                     "✨ <b>Отличный выбор!</b>\n\n"
@@ -223,10 +384,7 @@ public class TelegramBot extends TelegramLongPollingBot {
 
             message.setReplyMarkup(createDifficultyKeyboard());
 
-        }
-
-        // Обычный ответ или карточка вопроса
-        else {
+        } else {
 
             message.setText(toTelegramHtml(response));
 
@@ -262,11 +420,9 @@ public class TelegramBot extends TelegramLongPollingBot {
 
         while (matcher.find()) {
 
-            // Текст перед рамкой: сохраняем жирный шрифт
             result.append(escapeHtmlPreservingBold(
                     text.substring(lastPosition, matcher.start())));
 
-            // Саму рамку помещаем в моноширинный блок
             result.append("<pre>");
             result.append(escapeHtml(matcher.group()));
             result.append("</pre>");
@@ -274,14 +430,12 @@ public class TelegramBot extends TelegramLongPollingBot {
             lastPosition = matcher.end();
         }
 
-        // Остаток текста после последней рамки
         result.append(escapeHtmlPreservingBold(
                 text.substring(lastPosition)));
 
         return result.toString();
     }
 
-    // Экранируем обычный текст, но сохраняем теги <b> и </b>
     private String escapeHtmlPreservingBold(String text) {
 
         Matcher matcher = BOLD_TAG_PATTERN.matcher(text);
@@ -291,23 +445,19 @@ public class TelegramBot extends TelegramLongPollingBot {
 
         while (matcher.find()) {
 
-            // Экранируем текст до тега
             result.append(escapeHtml(
                     text.substring(lastPosition, matcher.start())));
 
-            // Сохраняем сам тег жирного текста
             result.append(matcher.group());
 
             lastPosition = matcher.end();
         }
 
-        // Экранируем оставшийся текст
         result.append(escapeHtml(text.substring(lastPosition)));
 
         return result.toString();
     }
 
-    // Экранирование специальных HTML-символов
     private String escapeHtml(String text) {
 
         return text
@@ -323,12 +473,7 @@ public class TelegramBot extends TelegramLongPollingBot {
         List<List<InlineKeyboardButton>> keyboard =
                 new ArrayList<>();
 
-        // Кнопка выбора всех тем
-        addButtonRow(
-                keyboard,
-                "🌍 Все темы",
-                "topic:0"
-        );
+        addButtonRow(keyboard, "🌍 Все темы", "topic:0");
 
         Topic[] topics = Topic.values();
 
@@ -364,11 +509,7 @@ public class TelegramBot extends TelegramLongPollingBot {
         List<List<InlineKeyboardButton>> keyboard =
                 new ArrayList<>();
 
-        addButtonRow(
-                keyboard,
-                "🎲 Любая сложность",
-                "difficulty:0"
-        );
+        addButtonRow(keyboard, "🎲 Любая сложность", "difficulty:0");
 
         Difficulty[] levels = Difficulty.values();
 
@@ -396,7 +537,8 @@ public class TelegramBot extends TelegramLongPollingBot {
         return markup;
     }
 
-    // Вспомогательный метод для создания ряда с одной кнопкой
+    // ================= ВСПОМОГАТЕЛЬНЫЙ МЕТОД КНОПОК =================
+
     private void addButtonRow(
             List<List<InlineKeyboardButton>> keyboard,
             String text,
@@ -426,10 +568,8 @@ public class TelegramBot extends TelegramLongPollingBot {
         List<List<InlineKeyboardButton>> keyboard =
                 new ArrayList<>();
 
-        // Получаем текст вариантов текущего вопроса
         String[] options = logic.getCurrentOptions(userId);
 
-        // Каждый вариант ответа располагается в отдельной строке
         for (int i = 0; i < options.length; i++) {
 
             InlineKeyboardButton button =
@@ -437,14 +577,12 @@ public class TelegramBot extends TelegramLongPollingBot {
 
             String buttonText = options[i];
 
-            // Telegram допускает не более 64 символов в тексте кнопки
             if (buttonText.length() > 64) {
                 buttonText = buttonText.substring(0, 61) + "...";
             }
 
             button.setText(buttonText);
 
-            // В callback передаём номер вопроса и номер ответа
             button.setCallbackData(
                     "answer:" + questionIndex + ":" + (i + 1));
 
@@ -455,7 +593,13 @@ public class TelegramBot extends TelegramLongPollingBot {
             keyboard.add(answerRow);
         }
 
-        // Отдельный ряд: кнопка жалобы
+        // Кнопки «Помощь с вопросом» и «Пожаловаться» — в одном ряду
+        InlineKeyboardButton helpButton =
+                new InlineKeyboardButton();
+
+        helpButton.setText("💡 Помощь с вопросом");
+        helpButton.setCallbackData("help:" + questionIndex);
+
         InlineKeyboardButton complaintButton =
                 new InlineKeyboardButton();
 
@@ -463,11 +607,12 @@ public class TelegramBot extends TelegramLongPollingBot {
         complaintButton.setCallbackData(
                 "complaint:" + questionIndex);
 
-        List<InlineKeyboardButton> complaintRow =
+        List<InlineKeyboardButton> helpRow =
                 new ArrayList<>();
 
-        complaintRow.add(complaintButton);
-        keyboard.add(complaintRow);
+        helpRow.add(helpButton);
+        helpRow.add(complaintButton);
+        keyboard.add(helpRow);
 
         InlineKeyboardMarkup markup =
                 new InlineKeyboardMarkup();
@@ -491,7 +636,10 @@ public class TelegramBot extends TelegramLongPollingBot {
         String chatId =
                 callback.getMessage().getChatId().toString();
 
-        recordActivity(userId, chatId);
+        recordActivity(
+                userId,
+                chatId,
+                getDisplayName(callback));
 
         AnswerCallbackQuery answer =
                 new AnswerCallbackQuery();
@@ -511,31 +659,36 @@ public class TelegramBot extends TelegramLongPollingBot {
             return;
         }
 
-        // Выбор темы
         if (data.startsWith("topic:")) {
             handleTopicCallback(data, userId, chatId);
             return;
         }
 
-        // Выбор сложности
         if (data.startsWith("difficulty:")) {
             handleDifficultyCallback(data, userId, chatId);
             return;
         }
 
-        // Нажатие на вариант ответа
         if (data.startsWith("answer:")) {
             handleAnswerCallback(data, userId, chatId);
             return;
         }
 
-        // Нажатие на жалобу
         if (data.startsWith("complaint:")) {
             handleComplaintCallback(data, userId, chatId);
             return;
         }
 
-        // Рассмотрение жалобы администратором
+        if (data.startsWith("help:")) {
+            handleHelpCallback(data, userId, chatId);
+            return;
+        }
+
+        if (data.startsWith("back:")) {
+            handleBackCallback(userId, chatId);
+            return;
+        }
+
         if (data.startsWith("review:")) {
 
             if (!isAdmin(userId)) {
@@ -556,7 +709,6 @@ public class TelegramBot extends TelegramLongPollingBot {
             String chatId
     ) {
 
-        // Не разрешаем использовать старые кнопки темы
         if (!logic.isChoosingTopic(userId)) {
             sendText(chatId,
                     "Это меню уже неактуально. Используй последнее сообщение бота.");
@@ -592,7 +744,6 @@ public class TelegramBot extends TelegramLongPollingBot {
             String chatId
     ) {
 
-        // Не разрешаем использовать старые кнопки сложности
         if (!logic.isChoosingDifficulty(userId)) {
             sendText(chatId,
                     "Это меню уже неактуально. Используй последнее сообщение бота.");
@@ -644,8 +795,6 @@ public class TelegramBot extends TelegramLongPollingBot {
                 return;
             }
 
-            // Проверяем, что пользователь всё ещё отвечает
-            // именно на тот вопрос, к которому относилась кнопка.
             int currentQuestionIndex =
                     logic.getCurrentQuestionIndex(userId);
 
@@ -656,10 +805,19 @@ public class TelegramBot extends TelegramLongPollingBot {
                 return;
             }
 
+            boolean finishingRegularQuiz =
+                    isRegularQuizAnswer(
+                            userId,
+                            String.valueOf(selectedAnswer));
+
             String response = logic.processInput(
                     userId,
                     String.valueOf(selectedAnswer)
             );
+
+            if (finishingRegularQuiz && logic.isFinished(userId)) {
+                recordCompletedQuiz(userId, chatId);
+            }
 
             sendBotResponse(chatId, userId, response);
 
@@ -667,6 +825,8 @@ public class TelegramBot extends TelegramLongPollingBot {
             sendText(chatId, "Не удалось обработать выбранный ответ.");
         }
     }
+
+    // ================= ОБРАБОТКА ЖАЛОБ =================
 
     private void handleComplaintCallback(
             String data,
@@ -723,6 +883,171 @@ public class TelegramBot extends TelegramLongPollingBot {
 
             sendText(chatId,
                     "Не удалось обновить статус жалобы.");
+        }
+    }
+
+    // ================= ПОМОЩЬ НЕЙРОСЕТИ =================
+
+    private void handleHelpCallback(
+            String data,
+            String userId,
+            String chatId
+    ) {
+
+        try {
+            int questionIndex = Integer.parseInt(
+                    data.substring("help:".length()));
+
+            int currentQuestionIndex =
+                    logic.getCurrentQuestionIndex(userId);
+
+            if (currentQuestionIndex != questionIndex) {
+                sendText(chatId,
+                        "Этот вопрос уже неактуален. "
+                                + "Используй кнопку на последней карточке.");
+                return;
+            }
+
+            if (ai == null) {
+                sendText(chatId, "ИИ временно недоступен.");
+                return;
+            }
+
+            String questionText =
+                    logic.getQuestionText(questionIndex);
+
+            String topicTitle =
+                    logic.getQuestionTopic(questionIndex);
+
+            sendChatAction(chatId);
+            aiExecutor.submit(
+                    () -> askAi(chatId, topicTitle, questionText)
+            );
+
+        } catch (NumberFormatException e) {
+            sendText(chatId, "Не удалось обработать этот запрос.");
+        }
+    }
+
+    // Вопрос с клавиатуры во время викторины
+    // считаем вопросом к нейросети
+    private boolean isAiQuestion(String userId, String input) {
+
+        if (ai == null) {
+            return false;
+        }
+
+        if (!logic.isAwaitingAnswer(userId)) {
+            return false;
+        }
+
+        if (input.startsWith("/")
+                || input.equalsIgnoreCase("подсказка")
+                || input.matches("[1-4]")) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private void handleAiQuestion(
+            String userId,
+            String chatId,
+            String question
+    ) {
+
+        String topicTitle = logic.getQuestionTopic(
+                logic.getCurrentQuestionIndex(userId)
+        );
+
+        sendChatAction(chatId);
+        aiExecutor.submit(
+                () -> askAi(chatId, topicTitle, question)
+        );
+    }
+
+    private void askAi(
+            String chatId,
+            String topicTitle,
+            String questionText
+    ) {
+
+        String answer;
+
+        try {
+            answer = ai.getAnswer(topicTitle, questionText);
+        } catch (Exception e) {
+            System.out.println(
+                    "Ошибка запроса к нейросети: " + e.getMessage());
+            answer = "Не получилось получить подсказку, "
+                    + "попробуй ещё раз через минуту.";
+        }
+
+        sendAiAnswer(chatId, answer);
+    }
+
+    // Ответ нейросети с кнопкой возврата к вопросу
+    private void sendAiAnswer(String chatId, String answer) {
+
+        SendMessage message = new SendMessage();
+        message.setChatId(chatId);
+        message.setText(escapeHtml(answer));
+        message.setParseMode("HTML");
+
+        InlineKeyboardButton backButton =
+                new InlineKeyboardButton();
+
+        backButton.setText("🔙 Вернуться к вопросу");
+        backButton.setCallbackData("back:question");
+
+        List<InlineKeyboardButton> backRow =
+                new ArrayList<>();
+
+        backRow.add(backButton);
+
+        List<List<InlineKeyboardButton>> keyboard =
+                new ArrayList<>();
+
+        keyboard.add(backRow);
+
+        InlineKeyboardMarkup markup =
+                new InlineKeyboardMarkup();
+
+        markup.setKeyboard(keyboard);
+        message.setReplyMarkup(markup);
+
+        try {
+            execute(message);
+        } catch (TelegramApiException e) {
+            System.out.println(
+                    "Ошибка отправки ответа нейросети: " + e.getMessage());
+        }
+    }
+
+    // Показываем карточку вопроса заново
+    private void handleBackCallback(String userId, String chatId) {
+
+        String response = logic.getCurrentQuestionMessage(userId);
+
+        if (response == null) {
+            sendText(chatId,
+                    "Викторина уже завершена. /restart — начать заново.");
+            return;
+        }
+
+        sendBotResponse(chatId, userId, response);
+    }
+
+    private void sendChatAction(String chatId) {
+
+        try {
+            SendChatAction action = new SendChatAction();
+            action.setChatId(chatId);
+            action.setAction(ActionType.TYPING);
+            execute(action);
+        } catch (TelegramApiException e) {
+            System.out.println(
+                    "Не удалось отправить статус печати: " + e.getMessage());
         }
     }
 
@@ -847,15 +1172,85 @@ public class TelegramBot extends TelegramLongPollingBot {
 
     // ================= ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ =================
 
-    private void recordActivity(String userId, String chatId) {
+    private void recordActivity(
+            String userId,
+            String chatId,
+            String displayName
+    ) {
 
         try {
-            database.recordActivity(userId, chatId);
+            database.recordActivity(
+                    userId,
+                    chatId,
+                    displayName);
         } catch (SQLException e) {
             System.out.println(
                     "Ошибка сохранения активности пользователя: "
                             + e.getMessage());
         }
+    }
+
+    private String getDisplayName(Update update) {
+
+        if (update.getMessage() == null
+                || update.getMessage().getFrom() == null) {
+            return null;
+        }
+
+        var user = update.getMessage().getFrom();
+
+        String firstName = user.getFirstName();
+        String lastName = user.getLastName();
+
+        String displayName = "";
+
+        if (firstName != null && !firstName.isBlank()) {
+            displayName = firstName;
+        }
+
+        if (lastName != null && !lastName.isBlank()) {
+            if (!displayName.isEmpty()) {
+                displayName += " ";
+            }
+            displayName += lastName;
+        }
+
+        if (displayName.isBlank()) {
+            displayName = user.getUserName();
+        }
+
+        return displayName;
+    }
+
+    private String getDisplayName(CallbackQuery callback) {
+
+        if (callback.getFrom() == null) {
+            return null;
+        }
+
+        var user = callback.getFrom();
+
+        String firstName = user.getFirstName();
+        String lastName = user.getLastName();
+
+        String displayName = "";
+
+        if (firstName != null && !firstName.isBlank()) {
+            displayName = firstName;
+        }
+
+        if (lastName != null && !lastName.isBlank()) {
+            if (!displayName.isEmpty()) {
+                displayName += " ";
+            }
+            displayName += lastName;
+        }
+
+        if (displayName.isBlank()) {
+            displayName = user.getUserName();
+        }
+
+        return displayName;
     }
 
     private void sendText(String chatId, String text) {
@@ -870,6 +1265,21 @@ public class TelegramBot extends TelegramLongPollingBot {
         } catch (TelegramApiException e) {
             System.out.println(
                     "Ошибка отправки сообщения: " + e.getMessage());
+        }
+    }
+
+    private void sendHtmlText(String chatId, String text) {
+
+        SendMessage message = new SendMessage();
+        message.setChatId(chatId);
+        message.setText(text);
+        message.setParseMode("HTML");
+
+        try {
+            execute(message);
+        } catch (TelegramApiException e) {
+            System.out.println(
+                    "Ошибка отправки HTML-сообщения: " + e.getMessage());
         }
     }
 
@@ -889,6 +1299,8 @@ public class TelegramBot extends TelegramLongPollingBot {
         execute(message);
     }
 
+    // ================= ЧЕРНОВИК ЖАЛОБЫ =================
+
     private static class ComplaintDraft {
 
         private final int questionIndex;
@@ -898,19 +1310,17 @@ public class TelegramBot extends TelegramLongPollingBot {
                 int questionIndex,
                 String questionText
         ) {
-
             this.questionIndex = questionIndex;
             this.questionText = questionText;
         }
     }
+
+    // ================= ДАННЫЕ БОТА =================
 
     @Override
     public String getBotUsername() {
         return botUsername;
     }
 
-    @Override
-    public String getBotToken() {
-        return botToken;
-    }
+
 }

@@ -1,66 +1,388 @@
+
 package com.practice.ui;
 
+import com.practice.data.DatabaseManager;
 import com.practice.logic.DialogLogic;
+import com.practice.logic.UserStatisticsService;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.SQLException;
+import java.util.Properties;
 import java.util.Scanner;
+import java.util.UUID;
 
 public class ConsoleUI {
 
-    private static final String USER_ID = "console_user";
+    private static final String LINE =
+            "========================================";
 
+    private static final String SEPARATOR =
+            "----------------------------------------";
+
+
+
+    private static final Path PLAYER_FILE = Path.of(
+            System.getProperty("user.home"),
+            ".quiz-bot",
+            "console-player.properties"
+    );
+    private final UserStatisticsService statisticsService;
     private final DialogLogic logic;
     private final Scanner scanner = new Scanner(System.in);
+    private final DatabaseManager database;
+
+    private final String userId;
+    private final String playerName;
+
+    private record PlayerIdentity(String id, String name) {}
 
     public ConsoleUI(DialogLogic logic) {
         this.logic = logic;
-    }
-    private void printWelcomeMessage() {
-        System.out.println("========================================");
-        System.out.println("       ВИКТОРИНА ПО ЛИНЕЙНОЙ АЛГЕБРЕ");
-        System.out.println("========================================");
+
+        PlayerIdentity identity;
+
+        try {
+            identity = loadOrCreateIdentity();
+        } catch (IOException e) {
+            throw new IllegalStateException(
+                    "Не удалось сохранить данные консольного игрока.",
+                    e
+            );
+        }
+
+        this.userId = identity.id();
+        this.playerName = identity.name();
+
+        System.out.println();
+        System.out.println("Игрок: " + playerName);
+        System.out.println("Пометка: консольный игрок");
         System.out.println();
 
-        System.out.println("Привет!");
-        System.out.println("Я показываю вопросы в формате карточек.");
-        System.out.println("У каждой карточки есть 4 варианта ответа.");
+        DatabaseManager db;
+
+        try {
+            db = new DatabaseManager();
+
+            db.recordActivity(
+                    userId,
+                    "console",
+                    getDisplayName()
+            );
+
+            System.out.println("Подключение к базе данных успешно!");
+
+        } catch (SQLException e) {
+            db = null;
+
+            System.out.println();
+            System.out.println("ОШИБКА ПОДКЛЮЧЕНИЯ К БАЗЕ ДАННЫХ:");
+            System.out.println(e.getMessage());
+            System.out.println();
+            System.out.println(
+                    "Викторина продолжит работу без профиля и рейтинга."
+            );
+        }
+
+        this.database = db;
+        this.statisticsService = database == null
+                ? null
+                : new UserStatisticsService(database);
+
+        // Передаём статистику в общую логику диалога
+        logic.setStatisticsService(statisticsService);
+    }
+
+    // ================= ДАННЫЕ ИГРОКА =================
+
+    private PlayerIdentity loadOrCreateIdentity() throws IOException {
+
+        if (Files.exists(PLAYER_FILE)) {
+
+            Properties properties = new Properties();
+
+            try (var input = Files.newInputStream(PLAYER_FILE)) {
+                properties.load(input);
+            }
+
+            String savedId = properties.getProperty("id");
+            String savedName = properties.getProperty("name");
+
+            if (savedId != null && !savedId.isBlank()
+                    && savedName != null && !savedName.isBlank()) {
+
+                System.out.println("Найден сохранённый профиль игрока.");
+
+                return new PlayerIdentity(
+                        savedId.trim(),
+                        savedName.trim()
+                );
+            }
+        }
+
+        System.out.println();
+        System.out.println(LINE);
+        System.out.println("       СОЗДАНИЕ ПРОФИЛЯ ИГРОКА");
+        System.out.println(LINE);
+        System.out.println();
+        System.out.print("Введи своё имя: ");
+
+        String name;
+
+        while (true) {
+            name = scanner.nextLine().trim();
+
+            if (!name.isBlank()) {
+                break;
+            }
+
+            System.out.print("Имя не может быть пустым. Введи имя: ");
+        }
+
+        String id = "console_" + UUID.randomUUID();
+
+        Properties properties = new Properties();
+        properties.setProperty("id", id);
+        properties.setProperty("name", name);
+
+        Files.createDirectories(PLAYER_FILE.getParent());
+
+        try (var output = Files.newOutputStream(PLAYER_FILE)) {
+            properties.store(
+                    output,
+                    "Console quiz player identity"
+            );
+        }
+
+        System.out.println();
+        System.out.println("Профиль успешно создан!");
+        System.out.println("Твой ID сохранён автоматически.");
+        System.out.println("При следующем запуске вводить имя не придётся.");
+        System.out.println();
+
+        return new PlayerIdentity(id, name);
+    }
+
+    private String getDisplayName() {
+        return playerName + " (консольный игрок)";
+    }
+
+    // ================= ПРИВЕТСТВИЕ =================
+
+    private void printWelcomeMessage() {
+
+        System.out.println();
+        System.out.println(LINE);
+        System.out.println("       🧠 ВИКТОРИНА ПО ЛИНЕЙНОЙ АЛГЕБРЕ");
+        System.out.println(LINE);
+        System.out.println();
+
+        System.out.println("Привет, " + playerName + "!");
+        System.out.println("Добро пожаловать в математическую викторину.");
+        System.out.println();
+
+        System.out.println("У каждого вопроса есть 4 варианта ответа.");
         System.out.println("Введи номер правильного варианта: 1, 2, 3 или 4.");
         System.out.println();
-        System.out.println("Сначала выберешь тему и сложность.");
-        System.out.println("Команда /hint — подсказка к вопросу.");
-        System.out.println("Команда /review — повторить ошибки.");
-        System.out.println("Команда /restart — начать заново.");
-        System.out.println("Команда /help — помощь.");
-        System.out.println("Команда exit — выход.");
+
+        printCommands();
+
+        System.out.println(LINE);
         System.out.println();
     }
+
+    // ================= КОМАНДЫ =================
+
+    private void printCommands() {
+
+        System.out.println("ДОСТУПНЫЕ КОМАНДЫ:");
+        System.out.println("/hint    — подсказка к вопросу");
+        System.out.println("/review  — повторить ошибки");
+        System.out.println("/restart — начать заново");
+        System.out.println("/profile — мой профиль и достижения");
+        System.out.println("/rating  — рейтинг игроков");
+        System.out.println("/help    — помощь");
+        System.out.println("/exit    — выход");
+        System.out.println();
+    }
+
+    private void printHelp() {
+
+        System.out.println();
+        System.out.println(LINE);
+        System.out.println("                  ПОМОЩЬ");
+        System.out.println(LINE);
+        System.out.println();
+
+        System.out.println("Сначала выбери тему и сложность.");
+        System.out.println("Затем отвечай на вопросы, вводя номер варианта.");
+        System.out.println();
+
+        printCommands();
+
+        System.out.println(LINE);
+        System.out.println();
+    }
+
+    // ================= ФОРМАТИРОВАНИЕ ОТВЕТОВ =================
+
+    private String formatResponse(String response) {
+
+        if (response == null) {
+            return "";
+        }
+
+        return response
+                .replaceAll("([1-4])\\uFE0F?\\u20E3", "[$1]")
+                .replaceAll("(?i)<br\\s*/?>", "\n")
+                .replaceAll("(?i)</?b>", "")
+                .replaceAll("(?i)</?strong>", "")
+                .replaceAll("(?i)</?i>", "")
+                .replaceAll("(?i)</?em>", "")
+                .replaceAll("(?i)</?u>", "")
+                .replaceAll("(?i)</?code>", "")
+                .replaceAll("(?i)</?pre>", "")
+                .replace("━━━━━━━━━━━━━━━━━━━", SEPARATOR)
+                .replace("━━━━━━━━━━━━━━━━━━━━", SEPARATOR)
+                .replace("&nbsp;", " ")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&")
+                .replace("&quot;", "\"")
+                .trim();
+    }
+
+    // ================= ВЫВОД СООБЩЕНИЯ БОТА =================
+
+    private void printBotMessage(String response) {
+
+        String formatted = formatResponse(response);
+
+        System.out.println();
+        System.out.println("БОТ:");
+        System.out.println(formatted);
+
+        if (response != null
+                && response.contains("КАРТОЧКА")
+                && logic.isAwaitingAnswer(userId)) {
+
+            String[] options = logic.getCurrentOptions(userId);
+
+            if (options != null
+                    && options.length > 0
+                    && !response.contains(options[0])) {
+
+                System.out.println();
+                System.out.println("ВАРИАНТЫ ОТВЕТА:");
+
+                for (int i = 0; i < options.length; i++) {
+                    System.out.println(
+                            "[" + (i + 1) + "] " + options[i]
+                    );
+                }
+            }
+        }
+
+        System.out.println();
+        System.out.println(SEPARATOR);
+        System.out.println();
+    }
+
+    // ================= СОХРАНЕНИЕ РЕЗУЛЬТАТА =================
+
+    private void recordCompletedQuiz() {
+
+        if (statisticsService == null) {
+            return;
+        }
+
+        int questionsCount =
+                logic.getRoundQuestionCount(userId);
+
+        int correctCount =
+                logic.getRoundCorrectCount(userId);
+
+        if (questionsCount <= 0) {
+            return;
+        }
+
+        try {
+            String newTitle =
+                    statisticsService.recordCompletedQuiz(
+                            userId,
+                            questionsCount,
+                            correctCount
+                    );
+
+            System.out.println(
+                    "Результат викторины сохранён в базе данных."
+            );
+
+            if (newTitle != null) {
+
+                System.out.println();
+                System.out.println("🎉 НОВОЕ ДОСТИЖЕНИЕ!");
+                System.out.println("Ты получила новый титул:");
+                System.out.println(newTitle);
+                System.out.println();
+            }
+
+        } catch (SQLException e) {
+
+            System.out.println(
+                    "Не удалось сохранить результат: " + e.getMessage()
+            );
+        }
+    }
+
+
+
+    // ================= ЗАПУСК =================
+
     public void start() {
 
         printWelcomeMessage();
 
         String response =
-                logic.processInput(USER_ID, "");
+                logic.processInput(userId, "");
 
-        System.out.println("Бот: " + response);
-        System.out.println();
+        printBotMessage(response);
 
-        // цикл идёт до exit: после завершения доступны /review и /restart
         while (true) {
 
-            System.out.print("Вы: ");
+            System.out.print("Твой ответ: ");
 
-            String input = scanner.nextLine();
+            String input = scanner.nextLine().trim();
 
-            if (input.equalsIgnoreCase("exit")) {
-                System.out.println("Бот: Пока!");
+            if (input.equalsIgnoreCase("exit")
+                    || input.equalsIgnoreCase("/exit")) {
+
+                System.out.println();
+                System.out.println(SEPARATOR);
+                System.out.println("Ты завершил викторину. До встречи!");
+                System.out.println(SEPARATOR);
+
                 return;
             }
 
-            response =
-                    logic.processInput(USER_ID, input);
+            if (input.equalsIgnoreCase("/help")) {
+                printHelp();
+                continue;
+            }
 
-            System.out.println();
-            System.out.println("Бот: " + response);
-            System.out.println();
+            boolean regularQuizAnswer =
+                    logic.isAwaitingAnswer(userId)
+                            && !logic.isReviewMode(userId)
+                            && input.matches("[1-4]");
+
+            response = logic.processInput(userId, input);
+
+            if (regularQuizAnswer && logic.isFinished(userId)) {
+                recordCompletedQuiz();
+            }
+
+            printBotMessage(response);
         }
     }
 }
