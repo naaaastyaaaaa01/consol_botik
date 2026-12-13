@@ -25,12 +25,22 @@ public class UserRepository {
             String chatId,
             String displayName
     ) throws SQLException {
+        return recordActivity(telegramId, chatId, displayName, null);
+    }
+
+    // Сохраняем активность, имя и ник пользователя
+    public int recordActivity(
+            String telegramId,
+            String chatId,
+            String displayName,
+            String username
+    ) throws SQLException {
 
         String sql = """
                 INSERT INTO users
                 (telegram_id, chat_id, last_activity,
-                 last_reminder, display_name, registered_at)
-                VALUES (?, ?, ?, NULL, ?, ?)
+                 last_reminder, display_name, username, registered_at)
+                VALUES (?, ?, ?, NULL, ?, ?, ?)
                 ON CONFLICT (telegram_id) DO UPDATE SET
                     chat_id = EXCLUDED.chat_id,
                     last_activity = EXCLUDED.last_activity,
@@ -38,6 +48,10 @@ public class UserRepository {
                     display_name = COALESCE(
                         EXCLUDED.display_name,
                         users.display_name
+                    ),
+                    username = COALESCE(
+                        EXCLUDED.username,
+                        users.username
                     )
                 """;
 
@@ -51,10 +65,37 @@ public class UserRepository {
             statement.setString(2, chatId);
             statement.setLong(3, now);
             statement.setString(4, displayName);
-            statement.setLong(5, now);
+            statement.setString(5, username);
+            statement.setLong(6, now);
 
             return statement.executeUpdate();
         }
+    }
+
+    // Находим telegram_id игрока по нику (@username)
+    public String findTelegramIdByUsername(String username)
+            throws SQLException {
+
+        String sql = """
+                SELECT telegram_id
+                FROM users
+                WHERE username = ?
+                """;
+
+        try (Connection connection = database.connect();
+             PreparedStatement statement =
+                     connection.prepareStatement(sql)) {
+
+            statement.setString(1, username);
+
+            try (ResultSet result = statement.executeQuery()) {
+                if (result.next()) {
+                    return result.getString("telegram_id");
+                }
+            }
+        }
+
+        return null;
     }
 
     // Получаем пользователей, которым пора отправить напоминание

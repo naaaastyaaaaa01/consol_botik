@@ -3,7 +3,10 @@ package com.practice.telegram;
 
 import com.practice.ai.DeepSeekClient;
 import com.practice.ai.ProfileLoader;
+import com.practice.data.CasinoRepository;
+import com.practice.data.CasinoWallet;
 import com.practice.data.DatabaseManager;
+import com.practice.logic.CasinoSession;
 import com.practice.logic.DialogLogic;
 import com.practice.logic.Topic;
 import com.practice.logic.Difficulty;
@@ -51,6 +54,9 @@ public class TelegramBot extends TelegramLongPollingBot {
 
     private final Map<String, ComplaintDraft> pendingComplaints =
             new HashMap<>();
+
+    // Репозиторий казино (выдача фишек администратором)
+    private final CasinoRepository casinoRepository;
 
     // Нейросеть для объяснения тем (null, если ключ не задан)
     private final DeepSeekClient ai;
@@ -100,6 +106,10 @@ public class TelegramBot extends TelegramLongPollingBot {
 
         // Подключаем статистику к общей логике диалога
         logic.setStatisticsService(statisticsService);
+
+        // Подключаем режим казино
+        this.casinoRepository = new CasinoRepository(database);
+        logic.setCasinoRepository(casinoRepository);
 
         loadAdmins(properties);
         registerCommands();
@@ -151,6 +161,8 @@ public class TelegramBot extends TelegramLongPollingBot {
         commands.add(new BotCommand("exit", "Завершить игру"));
         commands.add(new BotCommand("profile", "Моя статистика"));
         commands.add(new BotCommand("rating", "Рейтинг игроков"));
+        commands.add(new BotCommand("casino", "Математическое казино"));
+        commands.add(new BotCommand("casinorating", "Рейтинг казино"));
 
         SetMyCommands setMyCommands = new SetMyCommands();
         setMyCommands.setCommands(commands);
@@ -236,7 +248,12 @@ public class TelegramBot extends TelegramLongPollingBot {
 
         String displayName = getDisplayName(update);
 
-        recordActivity(userId, chatId, displayName);
+        recordActivity(
+                userId,
+                chatId,
+                displayName,
+                getUserName(update)
+        );
 
         // Команда просмотра жалоб
         if (command.equals("/complaints")
@@ -249,6 +266,20 @@ public class TelegramBot extends TelegramLongPollingBot {
             }
 
             showComplaints(chatId);
+            return;
+        }
+
+        // Скрытая команда администратора: выдача фишек казино
+        if (command.startsWith("/givechips")
+                || command.startsWith("/givechips@")) {
+
+            if (!isAdmin(userId)) {
+                sendText(chatId,
+                        "⛔ У тебя нет доступа к этой команде.");
+                return;
+            }
+
+            handleGiveChips(userId, chatId, command);
             return;
         }
 
@@ -388,7 +419,11 @@ public class TelegramBot extends TelegramLongPollingBot {
 
             message.setText(toTelegramHtml(response));
 
-            if (response.contains("КАРТОЧКА")
+            if (logic.isInCasino(userId)) {
+
+                message.setReplyMarkup(createCasinoKeyboard(userId));
+
+            } else if (response.contains("КАРТОЧКА")
                     && logic.isAwaitingAnswer(userId)) {
 
                 int questionIndex =
@@ -639,7 +674,9 @@ public class TelegramBot extends TelegramLongPollingBot {
         recordActivity(
                 userId,
                 chatId,
-                getDisplayName(callback));
+                getDisplayName(callback),
+                getUserName(callback)
+        );
 
         AnswerCallbackQuery answer =
                 new AnswerCallbackQuery();
@@ -686,6 +723,21 @@ public class TelegramBot extends TelegramLongPollingBot {
 
         if (data.startsWith("back:")) {
             handleBackCallback(userId, chatId);
+            return;
+        }
+
+        if (data.startsWith("casino:")) {
+            handleCasinoCallback(data, userId, chatId);
+            return;
+        }
+
+        if (data.startsWith("stake:")) {
+            handleStakeCallback(data, userId, chatId);
+            return;
+        }
+
+        if (data.startsWith("casinoanswer:")) {
+            handleCasinoAnswerCallback(data, userId, chatId);
             return;
         }
 
@@ -1051,6 +1103,268 @@ public class TelegramBot extends TelegramLongPollingBot {
         }
     }
 
+    // ================= КАЗИНО =================
+
+    // Кнопки казино: ставки, ответы или меню
+    private InlineKeyboardMarkup createCasinoKeyboard(String userId) {
+
+        List<List<InlineKeyboardButton>> keyboard =
+                new ArrayList<>();
+
+        CasinoSession.Stage stage = logic.getCasinoStage(userId);
+
+        if (stage == CasinoSession.Stage.WAITING_STAKE) {
+
+            addButtonRow(keyboard, "10", "stake:10");
+            addButtonRow(keyboard, "25", "stake:25");
+            addButtonRow(keyboard, "50", "stake:50");
+            addButtonRow(keyboard, "100", "stake:100");
+            addButtonRow(keyboard, "💰 Ва-банк", "stake:all");
+            addButtonRow(keyboard, "🎲 Пас", "stake:pass");
+            addButtonRow(keyboard, "🚪 Выйти из казино", "casino:exit");
+
+        } else if (stage == CasinoSession.Stage.WAITING_ANSWER) {
+
+            String[] options = logic.getCasinoOptions(userId);
+            int questionIndex = logic.getCasinoQuestionIndex(userId);
+
+            for (int i = 0; i < options.length; i++) {
+
+                InlineKeyboardButton button =
+                        new InlineKeyboardButton();
+
+                String buttonText = options[i];
+
+                if (buttonText.length() > 64) {
+                    buttonText = buttonText.substring(0, 61) + "...";
+                }
+
+                button.setText(buttonText);
+                button.setCallbackData(
+                        "casinoanswer:" + questionIndex + ":" + (i + 1));
+
+                List<InlineKeyboardButton> answerRow =
+                        new ArrayList<>();
+
+                answerRow.add(button);
+                keyboard.add(answerRow);
+            }
+
+        } else {
+
+            addButtonRow(keyboard, "🎲 Играть", "casino:play");
+            addButtonRow(keyboard, "💰 Мой банк", "casino:bank");
+            addButtonRow(keyboard, "📜 Правила", "casino:rules");
+            addButtonRow(keyboard, "🚪 Выйти", "casino:exit");
+        }
+
+        InlineKeyboardMarkup markup =
+                new InlineKeyboardMarkup();
+
+        markup.setKeyboard(keyboard);
+
+        return markup;
+    }
+
+    private void handleCasinoCallback(
+            String data,
+            String userId,
+            String chatId
+    ) {
+
+        String action = data.substring("casino:".length());
+
+        String input;
+
+        switch (action) {
+            case "play" -> input = "играть";
+            case "bank" -> input = "банк";
+            case "rules" -> input = "правила";
+            case "exit" -> input = "выйти";
+            default -> {
+                sendText(chatId, "Не удалось обработать это действие.");
+                return;
+            }
+        }
+
+        sendCasinoResponse(userId, chatId, input);
+    }
+
+    private void handleStakeCallback(
+            String data,
+            String userId,
+            String chatId
+    ) {
+
+        String stake = data.substring("stake:".length());
+
+        String input;
+
+        switch (stake) {
+            case "all" -> input = "ва-банк";
+            case "pass" -> input = "пас";
+            default -> input = stake;
+        }
+
+        sendCasinoResponse(userId, chatId, input);
+    }
+
+    private void handleCasinoAnswerCallback(
+            String data,
+            String userId,
+            String chatId
+    ) {
+
+        try {
+            String[] parts = data.split(":");
+
+            if (parts.length != 3) {
+                sendText(chatId, "Не удалось обработать ответ.");
+                return;
+            }
+
+            int questionIndex = Integer.parseInt(parts[1]);
+            int selectedAnswer = Integer.parseInt(parts[2]);
+
+            if (selectedAnswer < 1 || selectedAnswer > 4) {
+                sendText(chatId, "Некорректный вариант ответа.");
+                return;
+            }
+
+            int currentQuestionIndex =
+                    logic.getCasinoQuestionIndex(userId);
+
+            if (currentQuestionIndex != questionIndex) {
+                sendText(chatId,
+                        "Этот вопрос уже неактуален. "
+                                + "Используй кнопки последней карточки.");
+                return;
+            }
+
+            sendCasinoResponse(
+                    userId,
+                    chatId,
+                    String.valueOf(selectedAnswer)
+            );
+
+        } catch (NumberFormatException e) {
+            sendText(chatId, "Не удалось обработать выбранный ответ.");
+        }
+    }
+
+    private void sendCasinoResponse(
+            String userId,
+            String chatId,
+            String input
+    ) {
+
+        String response = logic.processInput(userId, input);
+
+        sendBotResponse(chatId, userId, response);
+    }
+
+    // ================= ВЫДАЧА ФИШЕК АДМИНОМ =================
+
+    // Скрытая команда: /givechips <ник_или_id> <количество>
+    // или /givechips себе <количество>
+    private void handleGiveChips(
+            String adminId,
+            String chatId,
+            String command
+    ) {
+
+        String[] parts = command.trim().split("\\s+");
+
+        if (parts.length != 3) {
+            sendText(chatId,
+                    "Формат: /givechips @ник 500\n"
+                            + "или: /givechips себе 500");
+            return;
+        }
+
+        // Определяем, кому выдаём: себе, по числовому id
+        // или по нику из профиля Telegram
+        String targetId;
+        String targetLabel;
+
+        if (parts[1].equalsIgnoreCase("себе")
+                || parts[1].equalsIgnoreCase("me")
+                || parts[1].equalsIgnoreCase("self")) {
+
+            targetId = adminId;
+            targetLabel = adminId;
+
+        } else if (parts[1].matches("\\d+")) {
+
+            targetId = parts[1];
+            targetLabel = parts[1];
+
+        } else {
+
+            String raw = parts[1];
+
+            String username = raw.startsWith("@")
+                    ? raw.substring(1).toLowerCase()
+                    : raw.toLowerCase();
+
+            try {
+                targetId = database.findTelegramIdByUsername(username);
+            } catch (SQLException e) {
+                System.out.println(
+                        "Ошибка поиска игрока по нику: " + e.getMessage());
+
+                sendText(chatId, "Не удалось найти игрока по нику.");
+                return;
+            }
+
+            if (targetId == null) {
+                sendText(chatId,
+                        "Пользователь с ником @" + username
+                                + " не найден. Пусть он сначала "
+                                + "напишет боту (/start).");
+                return;
+            }
+
+            targetLabel = "@" + username;
+        }
+
+        int amount;
+
+        try {
+            amount = Integer.parseInt(parts[2]);
+        } catch (NumberFormatException e) {
+            sendText(chatId, "Количество должно быть целым числом.");
+            return;
+        }
+
+        if (amount <= 0) {
+            sendText(chatId, "Количество должно быть больше нуля.");
+            return;
+        }
+
+        try {
+            CasinoWallet wallet = casinoRepository.getWallet(targetId);
+
+            int newChips = wallet.chips() + amount;
+
+            casinoRepository.updateWallet(
+                    targetId,
+                    newChips,
+                    wallet.lastFreeChips()
+            );
+
+            sendText(chatId, "✅ Выдано " + amount + " фишек игроку "
+                    + targetLabel + " (id " + targetId + "). "
+                    + "Теперь у него: " + newChips + " фишек.");
+
+        } catch (SQLException e) {
+            System.out.println(
+                    "Ошибка выдачи фишек: " + e.getMessage());
+
+            sendText(chatId, "Не удалось выдать фишки.");
+        }
+    }
+
     // ================= СПИСОК ЖАЛОБ =================
 
     private void showComplaints(String chatId) {
@@ -1175,14 +1489,16 @@ public class TelegramBot extends TelegramLongPollingBot {
     private void recordActivity(
             String userId,
             String chatId,
-            String displayName
+            String displayName,
+            String username
     ) {
 
         try {
             database.recordActivity(
                     userId,
                     chatId,
-                    displayName);
+                    displayName,
+                    username);
         } catch (SQLException e) {
             System.out.println(
                     "Ошибка сохранения активности пользователя: "
@@ -1251,6 +1567,38 @@ public class TelegramBot extends TelegramLongPollingBot {
         }
 
         return displayName;
+    }
+
+    // Ник пользователя (@username) в нижнем регистре
+    private String getUserName(Update update) {
+
+        if (update.getMessage() == null
+                || update.getMessage().getFrom() == null) {
+            return null;
+        }
+
+        String userName = update.getMessage().getFrom().getUserName();
+
+        if (userName == null || userName.isBlank()) {
+            return null;
+        }
+
+        return userName.toLowerCase().trim();
+    }
+
+    private String getUserName(CallbackQuery callback) {
+
+        if (callback.getFrom() == null) {
+            return null;
+        }
+
+        String userName = callback.getFrom().getUserName();
+
+        if (userName == null || userName.isBlank()) {
+            return null;
+        }
+
+        return userName.toLowerCase().trim();
     }
 
     private void sendText(String chatId, String text) {

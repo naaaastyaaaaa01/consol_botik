@@ -214,4 +214,14 @@ class DialogLogicTest {
 
         assertNull(logic.getCurrentQuestionMessage("user1"));
     }
+
+    // 15. Без базы данных казино недоступно
+    @Test
+    void casinoUnavailableWithoutDatabase() {
+        DialogLogic logic = new DialogLogic(new InMemoryQuestionProvider());
+
+        String result = logic.processInput("user1", "/casino");
+
+        assertTrue(result.contains("недоступно"));
+    }
 }

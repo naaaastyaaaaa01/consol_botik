@@ -1,6 +1,7 @@
 
 package com.practice.ui;
 
+import com.practice.data.CasinoRepository;
 import com.practice.data.DatabaseManager;
 import com.practice.logic.DialogLogic;
 import com.practice.logic.UserStatisticsService;
@@ -92,6 +93,11 @@ public class ConsoleUI {
 
         // Передаём статистику в общую логику диалога
         logic.setStatisticsService(statisticsService);
+
+        // Подключаем режим казино к общей логике
+        if (database != null) {
+            logic.setCasinoRepository(new CasinoRepository(database));
+        }
     }
 
     // ================= ДАННЫЕ ИГРОКА =================
@@ -202,6 +208,8 @@ public class ConsoleUI {
         System.out.println("/restart — начать заново");
         System.out.println("/profile — мой профиль и достижения");
         System.out.println("/rating  — рейтинг игроков");
+        System.out.println("/casino  — математическое казино");
+        System.out.println("/casinorating — рейтинг казино");
         System.out.println("/help    — помощь");
         System.out.println("/exit    — выход");
         System.out.println();
@@ -262,6 +270,25 @@ public class ConsoleUI {
         System.out.println();
         System.out.println("БОТ:");
         System.out.println(formatted);
+
+        if (response != null
+                && response.contains("КАРТОЧКА")
+                && logic.isInCasino(userId)) {
+
+            String[] options = logic.getCasinoOptions(userId);
+
+            if (options != null && options.length > 0) {
+
+                System.out.println();
+                System.out.println("ВАРИАНТЫ ОТВЕТА:");
+
+                for (int i = 0; i < options.length; i++) {
+                    System.out.println(
+                            "[" + (i + 1) + "] " + options[i]
+                    );
+                }
+            }
+        }
 
         if (response != null
                 && response.contains("КАРТОЧКА")
